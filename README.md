@@ -2,22 +2,35 @@
 
 Answer the questions of Claude Code sessions running on your own machines, from your phone: every project in one overview, every open question with a recommendation, and your answers taken back to the session that asked.
 
-Early work: the part for your machines can be tried, the app is still to come.
+Free and open source, for Android and iPhone. No ads, accounts or tracking, and no server in between: the phone talks to your machines over SSH.
 
-- [FORMAT.md](FORMAT.md): the questions file each session keeps, and the answers.
-- `helper/`: what runs on each machine. One Python file: `python3 helper/pocket_decisions.py` lists its commands.
+- **Every question in one list**, the blocking ones first, with what each project is doing now.
+- **Three replies**: *Agree* with the recommendation, *Explain more*, or *My answer*. Each takes a note.
+- **Nothing gets lost**: an answer is saved on the phone first and sent when there is a connection. If Claude reworded or closed the question meanwhile, you are told and see the new wording.
+- **Where it runs**: machine, folder, zellij session and tab of each project's session.
+- **Locked** with your fingerprint, face or PIN. Light and dark.
+
+It has two parts: the app, and a helper on each machine, one Python file. [FORMAT.md](FORMAT.md) describes the questions file each session keeps, and the answers.
+
+## Setting it up
+
+1. Install the APK from the [releases](https://github.com/saullocastro/pocket-decisions/releases). For an iPhone, the IPA there has to be signed first, with AltStore or Sideloadly for example.
+2. In the app, add a machine. It shows three commands to run there once, in a terminal such as [Pocket SSH](https://github.com/saullocastro/pocket-ssh): two for the helper, one to let the phone in.
+3. Choose which folders are projects.
+
+The phone has an SSH key of its own. On the machine it can only talk to the helper: no shell, no forwarding. To shut the phone out, delete the line that ends in `pocket-decisions` from `~/.ssh/authorized_keys`.
 
 ## How an answer gets to Claude
 
 The app stores it on the machine, over SSH. The helper then types one line into the session's zellij pane, asking Claude to read it: only while Claude is idle, at an empty prompt, never after something you are writing or into a dialog. If Claude is busy, the answer waits. Outside zellij, in tmux inside it, or in Claude Code's agent view (the left arrow key at an empty prompt), it waits until you mention it there. Tried with zellij 0.46.
 
-So who holds the app's key can instruct your Claude sessions as you. No server in between, no account, no tracking.
+So whoever holds the app's key can instruct your Claude sessions as you.
 
 ## Projects
 
 You choose which folders are projects, by browsing the machine from the app. In all others the helper stays silent. Each project shows whether its questions file is fine, missing, in an older layout or has mistakes, and for each there is a standard prompt you can send to its session, such as to convert the file. Nothing is converted before you say so.
 
-## Trying the helper
+## The helper by hand
 
 Needs Python 3.6 or later. The first of these shows the change to Claude Code's settings, the second makes it:
 
@@ -29,3 +42,27 @@ python3 pocket_decisions.py install --allow --yes
 ```
 
 `--allow` also lets Claude read your answers and close questions without asking you. Without it, Claude asks before reading your first answer. `uninstall` takes it all out again. What it knows is in `~/.pocket-decisions`.
+
+## Building
+
+```
+python3 tool/setup_platforms.py     # creates android/ and ios/
+flutter pub get
+flutter test                        # the sync tests need Python with asyncssh: POCKET_TEST_PYTHON says which
+flutter build apk
+```
+
+`flutter test tool/screenshots_test.dart` draws every screen into `build/shots`.
+
+### Releasing
+
+A new `version:` in `pubspec.yaml` on `main` is the release, with `lib/version.dart` and a `## X.Y.Z (date)` section in `CHANGELOG.md` to match. CI builds both apps, makes the tag and publishes the release. The APK is signed with a key that is only in the repository's Actions secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Its certificate has to match `tool/release-cert-sha256.txt`. Other builds are signed with a throwaway key, and don't install over a release.
+
+## Authors
+
+- **Claude** (Anthropic): design and implementation.
+- **Saullo Castro**: conceptualisation and requirements definition.
+
+## License
+
+MIT

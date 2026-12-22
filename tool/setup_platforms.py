@@ -21,13 +21,18 @@ def main() -> None:
     if not flutter:
         sys.exit("flutter was not found on PATH. Install Flutter first: https://docs.flutter.dev/get-started/install")
 
-    # flutter create only adds missing files; it leaves lib/, pubspec.yaml etc. alone.
+    # flutter create only adds missing files; it leaves lib/, pubspec.yaml etc.
+    # alone. Its sample test is for its sample app.
+    sample = ROOT / "test/widget_test.dart"
+    ours = sample.exists()
     subprocess.run(
         [flutter, "create", ".", "--project-name", "pocket_decisions", "--org", ORG,
          "--platforms", "android,ios"],
         cwd=ROOT,
         check=True,
     )
+    if not ours:
+        sample.unlink(missing_ok=True)
 
     # Android: release builds need the INTERNET permission (debug builds get it
     # automatically, which hides the problem until you build a release APK).
