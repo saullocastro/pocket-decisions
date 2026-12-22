@@ -328,6 +328,9 @@ void main() {
     expect(find.text('Written by Claude (Anthropic). Conceptualisation and requirements by Saullo Castro.'), findsOneWidget);
     expect(find.textContaining('BSD 3-Clause'), findsOneWidget);
     expect(File('LICENSE').readAsStringSync(), startsWith('BSD 3-Clause'));
+    expect(File('CITATION.cff').readAsStringSync(), contains('\nlicense: BSD-3-Clause\n'));
+    double left(String text) => t.getTopLeft(find.textContaining(text)).dx;
+    expect(left('Written by Claude'), left('BSD 3-Clause'));
     await end(t, d);
   });
 
