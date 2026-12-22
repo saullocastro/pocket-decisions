@@ -1,4 +1,4 @@
-import json, os, re, shutil, signal, stat, subprocess, sys, tempfile, time, unittest
+import json, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELPER = os.path.join(HERE, "pocket_decisions.py")
@@ -766,7 +766,7 @@ class Sessions(Helper):
     def test_the_second_one_goes_to_the_agent_view_after_the_first_was_closed(self):
         """What goes on in the background has the work of the second one."""
         self.hook("end")
-        for i, (new, old) in enumerate((({}, {}), ({"jobId": "j"}, {"parkedJobId": "j"}), ({"jobId": "j"}, {}), (None, None))):
+        for i, (new, old) in enumerate((({}, {}), ({"jobId": "j"}, {"parkedJobId": "j"}), ({"jobId": "j"}, None), (None, None))):
             with self.subTest(i):
                 first, second, went = "a%d" % i, "b%d" % i, "c%d" % i
                 self.hook("start", session=first, source="startup"); self.alive(first); self.assertTrue(self.owns(first))
@@ -778,11 +778,28 @@ class Sessions(Helper):
                 self.hook("start", session=first, source="resume"); self.assertTrue(self.owns(first)); self.change(first, pid=1, state="ended")
                 for name in (second, went): self.change(name, state="ended")
 
+    def test_a_note_that_comes_a_moment_late(self):
+        self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); note = self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"]
+        self.write("{}", note); self.hook("end", session="s1"); self.hook("end")
+        late = threading.Timer(.7, self.write, (json.dumps({"parkedJobId": "j"}), note)); late.start()
+        self.background("b", {"jobId": "j"}, source="fork"); late.join(); self.assertEqual(self.session("b")["introduced"], "other"); self.assertTrue(self.owns("s1"))
+
+    def test_one_sent_to_the_background_by_its_command(self):
+        """/background: Claude Code first ends the one in the terminal."""
+        self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.write("{}", self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
+        topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic); self.hook("edit", session="s2", tool_input={"file_path": topic}); self.other("s2")
+        self.hook("end", session="s1"); self.background("b", {"jobId": "j"}, source="fork"); self.assertTrue(self.owns("b")); self.assertEqual(self.session("b")["introduced"], self.file)
+        # Not one that was closed a while ago; nor does it get what the other one has.
+        self.change("b", state="ended", since="2026-01-01T00:00:00Z"); self.change("s1", since="2026-01-01T00:00:00Z")
+        self.background("c", {"jobId": "k"}, source="fork"); self.assertEqual(self.session("c")["introduced"], "other"); self.assertNotIn("file", self.session("c"))
+
     def test_of_two_in_the_agent_view_the_right_one_is_the_origin(self):
         self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.other("s1")
         for name in ("s1", "s2"): self.write(json.dumps({"parkedJobId": "of-" + name}), self.home + "/.claude/sessions/%d.json" % self.session(name)["pid"])
         self.background("b2", {"jobId": "of-s2"}, source="fork"); self.assertTrue(self.owns("s1")); self.assertEqual(self.session("b2")["introduced"], "other")
         self.background("b1", {"jobId": "of-s1"}, source="fork"); self.assertTrue(self.owns("b1")); self.assertEqual(self.session("b1")["introduced"], self.file)
+        self.write(json.dumps({"parkedJobId": "x"}), self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
+        self.change("b1", state="ended", since="2026-01-01T00:00:00Z"); self.change("b2", state="ended"); self.background("b3", {"jobId": "of-s1"}, source="fork"); self.assertTrue(self.owns("b3"))
 
     def test_an_older_one_without_notes(self):
         # Any of them may have gone: one that has nothing to do with the questions is the safer guess.
@@ -803,6 +820,11 @@ class Sessions(Helper):
         self.background("b0", {}, source="fork"); self.assertNotIn("file", self.session("b0")); self.assertEqual(owner(), "s2"); self.change("b0", state="ended")
         self.write(json.dumps({"parkedJobId": "j3"}), self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
         self.background("b3", {"jobId": "j3"}, source="fork"); self.assertEqual(owner(), "b3"); self.assertEqual(self.session("b3")["introduced"], topic)
+
+    def test_one_with_a_file_of_its_own_and_no_notes(self):
+        self.hook("start", session="s2", source="startup"); topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic)
+        self.hook("edit", session="s2", tool_input={"file_path": topic}); self.other("s2"); self.hook("end"); os.remove(self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
+        self.background("b", source="fork"); self.assertEqual(self.session("b")["introduced"], topic)
 
     def test_a_session_that_did_not_leave_keeps_its_questions(self):
         # It was used again, but its note says nothing of the agent view.

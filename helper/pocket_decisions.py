@@ -282,8 +282,8 @@ class Lock:
         remove(self.path)
 
 
-def now():
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+def now(more=0):
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + more))
 
 
 def clean(value):
@@ -738,16 +738,25 @@ def goes_on(session, other):
 def came_from(session):
     """The session in a terminal whose conversation this new one in the
     background goes on with, as far as can be told, and whether it is sure."""
-    there = [s for s in everyone() if s["id"] != session["id"] and s.get("dir") == session["dir"] and s.get("host") == session["host"]
-             and not s.get("background") and alive(s)]
-    job = noted(session, "jobId")
-    # Its note may not be written yet: then one that isn't known to be still
-    # there, or else any of them.
-    same = [s for s in there if job and noted(s, "parkedJobId") == job]
+    here = [s for s in everyone() if s["id"] != session["id"] and s.get("dir") == session["dir"] and s.get("host") == session["host"]
+            and not s.get("background")]
+    there, job = [s for s in here if alive(s)], noted(session, "jobId")
+    for _ in range(10):
+        left = [noted(s, "parkedJobId") for s in there] if job else []
+        same = [s for s, to in zip(there, left) if to == job]
+        if same or not left or None in left:
+            break
+        time.sleep(0.1)  # it may be about to be written
+    if job and not same and None not in left:
+        # /background ends the one in the terminal just before.
+        gone = [s for s in here if s.get("state") == "ended" and s.get("since", "") >= now(-10)]
+        if gone:
+            return max(gone, key=lambda s: s["since"]), True
+    # Without notes: one that isn't known to be still there, or else any.
     likely = same or [s for s in there if s.get("state") == "moved" or in_view(s)] or there
     # If one of these has work of its own, better to take it for that one: the
     # questions of another are not lost for being left alone.
-    return next((s for s in likely if s.get("introduced") == "other"), likely[0] if likely else {}), bool(same) or len(there) == 1
+    return next((s for s in likely if s.get("introduced") == "other" or s.get("file")), likely[0] if likely else {}), bool(same) or left in ([], [None]) and len(there) == 1
 
 
 def in_view(session):
@@ -964,8 +973,11 @@ def on_start(data):
         moved(session)
         if source == "fork" and not before:
             before, sure = came_from(session)
-            if sure and before.get("file"):
-                session = update_session(data, file=before["file"])
+            if before.get("file"):
+                if sure:
+                    session = update_session(data, file=before["file"])
+                else:  # work of its own in any case, but not known to be with that file
+                    before = dict(before, introduced="other")
     forget()
     if not folder_of(session["dir"]):
         if session.get("introduced"):
