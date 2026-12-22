@@ -1,0 +1,70 @@
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+import '../models/machine.dart';
+import '../models/pending.dart';
+import 'keys.dart';
+
+/// Everything is kept in the platform's secure storage: the iOS Keychain
+/// and, on Android, values encrypted with a key held in the Android Keystore.
+class Store {
+  static const _storage = FlutterSecureStorage();
+
+  static Future<Object?> _json(String key) async {
+    final raw = await _storage.read(key: key);
+    return raw == null || raw.isEmpty ? null : jsonDecode(raw);
+  }
+
+  static Future<void> _save(String key, Object? value) => _storage.write(key: key, value: jsonEncode(value));
+
+  static Future<List<Machine>> machines() async =>
+      [for (final m in await _json('machines_v1') as List? ?? []) Machine.fromJson((m as Map).cast())];
+  static Future<void> saveMachines(List<Machine> machines) =>
+      _save('machines_v1', [for (final m in machines) m.toJson()]);
+
+  static Future<List<Pending>> outbox() async =>
+      [for (final p in await _json('outbox_v1') as List? ?? []) Pending.fromJson((p as Map).cast())];
+  static Future<void> saveOutbox(List<Pending> outbox) => _save('outbox_v1', [for (final p in outbox) p.toJson()]);
+
+  /// The last overview of a machine, to read without a connection. One that
+  /// can't be read is only a copy: it is fetched again.
+  static Future<Map<String, dynamic>?> overview(String machine) async {
+    try {
+      return (await _json('overview_$machine') as Map?)?.cast();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveOverview(String machine, Map<String, dynamic>? overview) =>
+      overview == null ? _storage.delete(key: 'overview_$machine') : _save('overview_$machine', overview);
+
+  /// Notes being written, by question.
+  static Future<Map<String, String>> drafts() async => ((await _json('drafts_v1') as Map?) ?? {}).cast();
+  static Future<void> saveDrafts(Map<String, String> drafts) => _save('drafts_v1', drafts);
+
+  static Future<String> knownHosts() async => await _storage.read(key: 'known_hosts_v1') ?? '';
+  static Future<void> saveKnownHosts(String text) => _storage.write(key: 'known_hosts_v1', value: text);
+
+  static Future<bool> lock() async => await _storage.read(key: 'lock') != 'off';
+  static Future<void> setLock(bool on) => _storage.write(key: 'lock', value: on ? 'on' : 'off');
+
+  static Future<String>? _key;
+
+  /// This phone's own private key, made the first time it is needed.
+  static Future<String> key() => _key ??= _loadKey();
+
+  static Future<String> _loadKey() async {
+    try {
+      final saved = await _storage.read(key: 'key_v1');
+      if (saved != null) return saved;
+      final made = generateEd25519().privatePem;
+      await _storage.write(key: 'key_v1', value: made);
+      return made;
+    } catch (_) {
+      _key = null; // to be tried again
+      rethrow;
+    }
+  }
+}
