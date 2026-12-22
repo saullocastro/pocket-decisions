@@ -99,7 +99,7 @@ def main():
 
     def ask(*questions):
         with open(file, "w") as f:
-            f.write("---\nformat: 1\nproject: Bridge monitoring\n---\n" + "".join(QUESTION % q for q in questions))
+            f.write("---\nformat: 1\nproject: Bridge monitoring\nnow: Importing\n---\n" + "".join(QUESTION % q for q in questions))
 
     first = ("Q1", "Which rate do we keep?", "whenever")
     second = ("Q2", "May I start the long run?", "blocking")
@@ -141,7 +141,7 @@ def main():
             sys.exit("FAILED it says: %s" % (said,))
         print("ok   and says:", " | ".join(said))
         shell("cmd statusbar expand-notifications")
-        time.sleep(3)
+        time.sleep(10)
         shot("2-notification")
         shell("cmd statusbar collapse")
 
