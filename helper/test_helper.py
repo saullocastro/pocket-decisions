@@ -924,6 +924,16 @@ class Typing(Helper):
         self.env["POCKET_DECISIONS_AGAIN"] = "0.6"; self.begin(); state = self.home + "/.pocket-decisions"; time.sleep(1.5)
         os.rename(state, state + "-away"); time.sleep(0.4); os.rename(state + "-away", state); self.app(**self.answer()); self.until(lambda: self.got("sent"))
 
+    def test_no_empty_folder_takes_the_place_of_ours(self):
+        script = """import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("h", sys.argv[1]); h = importlib.util.module_from_spec(spec); spec.loader.exec_module(h)
+h.save(h.HOME + "/a/b/c.json", 1); os.rename(h.HOME, h.HOME + "-away")
+for change in (lambda: h.save(h.HOME + "/a/b/c.json", 2), lambda: h.save(h.HOME + "/new.json", 2), lambda: h.Lock(h.HOME + "/a/x").__enter__()):
+    try: change()
+    except OSError: print("refused")
+h.log("wait", Exception("e")); print(os.path.exists(h.HOME)); os.rename(h.HOME + "-away", h.HOME); h.save(h.HOME + "/a/d/e.json", 3); print(h.load(h.HOME + "/a/d/e.json"))"""
+        self.assertEqual(subprocess.run([sys.executable, "-c", script, HELPER], env=self.env, stdout=subprocess.PIPE, check=True).stdout.decode().split(), ["refused"] * 3 + ["False", "3"])
+
     def test_the_watcher_was_killed(self):
         self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); pid = int(self.read(self.home + "/.pocket-decisions/sessions/s1.watcher").split()[0])
         os.kill(pid, signal.SIGKILL); self.app(**self.answer()); self.until(lambda: "nothing types" in (self.listed()["trouble"] or ""))
