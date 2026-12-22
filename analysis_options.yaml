@@ -2,5 +2,7 @@ analyzer:
   exclude:
     - build/**
     - third_party/**
+    - android/**
+    - ios/**
   language:
     strict-casts: false

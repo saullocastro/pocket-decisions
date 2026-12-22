@@ -8,6 +8,7 @@ Free and open source, for Android and iPhone. No ads, accounts or tracking, and 
 - **Three replies**: *Agree* with the recommendation, *Explain more*, or *My answer*. Each takes a note.
 - **Nothing gets lost**: an answer is saved on the phone first and sent when there is a connection. If Claude reworded or closed the question meanwhile, you are told and see the new wording.
 - **Where it runs**: machine, folder, zellij session and tab of each project's session.
+- **Notifications**, if you want them, on Android: of all new questions or only the blocking ones.
 - **Locked** with your fingerprint, face or PIN. Light and dark.
 
 It has two parts: the app, and a helper on each machine, one Python file. [FORMAT.md](FORMAT.md) describes the questions file each session keeps, and the answers.
@@ -32,6 +33,10 @@ You choose which folders are projects, by browsing the machine from the app. In 
 
 A project is called what its questions file or its folder says, or what you rename it to; your names stay on the phone. If a project has had no session yet, but Claude runs in folders you didn't choose, it names them and offers to add them; so does the page to choose projects. A session that was open before the helper was installed shows up once you type any message in it.
 
+## Notifications
+
+Off until you choose *Blocking* or *All* in the settings. While the app is closed, Android starts it about every 15 minutes to ask your machines itself, so there is no server in between and nobody else is told. The notification says how many questions wait in which projects, also on a locked phone, but not what they ask. Android decides when exactly: less often while the phone sleeps or saves power, and on some phones not at all, unless you exempt the app from battery optimisation. On an iPhone this isn't possible in a way that could be relied on, so the app doesn't offer it there.
+
 ## The helper by hand
 
 Needs Python 3.6 or later. The first of these shows the change to Claude Code's settings, the second makes it:
@@ -53,6 +58,8 @@ flutter pub get
 flutter test                        # the sync tests need Python with asyncssh: POCKET_TEST_PYTHON says which
 flutter build apk
 ```
+
+The notifications are tried on an emulated phone by `tool/phone_check.py`; CI does so for branches named `claude/…`.
 
 `flutter test tool/screenshots_test.dart` draws every screen into `build/shots`.
 

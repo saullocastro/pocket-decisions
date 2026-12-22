@@ -7,6 +7,7 @@ import 'package:pocket_decisions/main.dart';
 import 'package:pocket_decisions/models/machine.dart';
 import 'package:pocket_decisions/services/decisions.dart';
 import 'package:pocket_decisions/services/link.dart';
+import 'package:pocket_decisions/services/notices.dart';
 import 'package:pocket_decisions/services/store.dart';
 import 'package:pocket_decisions/widgets/lock_gate.dart';
 
@@ -85,6 +86,44 @@ class FakeMachine implements Link {
     hungUp++;
     hold!.completeError(Stopped());
     hold = null;
+  }
+}
+
+/// Stands in for the phone's notifications.
+class FakeNotices implements Notices {
+  final List<String> said = [];
+  final List<bool> quiet = [];
+  int cleared = 0;
+  bool allows = true, there = false;
+
+  /// Fails once.
+  bool broken = false;
+
+  /// Has it take as long as this.
+  Completer<void>? hold;
+
+  @override
+  Future<bool> allowed() async => allows;
+  @override
+  Future<bool> permitted() async => allows;
+  @override
+  Future<bool> showing() async => there;
+  @override
+  Future<void> show(String title, String text, {required bool quiet}) async {
+    if (broken) {
+      broken = false;
+      throw StateError('no');
+    }
+    there = true;
+    said.add('$title|$text');
+    this.quiet.add(quiet);
+    await hold?.future;
+  }
+
+  @override
+  Future<void> clear() async {
+    there = false;
+    cleared++;
   }
 }
 

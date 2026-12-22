@@ -5,6 +5,11 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import '../models/machine.dart';
 import '../models/pending.dart';
 import 'keys.dart';
+import 'notices.dart';
+
+/// The questions the author was told of, those they have seen, and what the
+/// notification says now.
+typedef Told = ({Set<String> told, Set<String> seen, String? shown});
 
 /// Everything is kept in the platform's secure storage: the iOS Keychain
 /// and, on Android, values encrypted with a key held in the Android Keystore.
@@ -28,6 +33,8 @@ class Store {
       ('names_v1', names),
       ('known_hosts_v1', knownHosts),
       ('key_v1', () => _storage.read(key: 'key_v1')),
+      ('notify', notifyAbout),
+      ('told_v1', () => _storage.read(key: 'told_v1')),
     ]) {
       try {
         await read();
@@ -89,6 +96,21 @@ class Store {
   /// The name of a ThemeMode.
   static Future<String?> appearance() => _storage.read(key: 'appearance');
   static Future<void> setAppearance(String mode) => _storage.write(key: 'appearance', value: mode);
+
+  static Future<NotifyAbout> notifyAbout() async => NotifyAbout.of(await _storage.read(key: 'notify'));
+  static Future<void> setNotifyAbout(NotifyAbout about) => _storage.write(key: 'notify', value: about.name);
+
+  /// Without it, some are told of again: no reason to stop.
+  static Future<Told> told() async {
+    try {
+      final j = await _json('told_v1') as Map? ?? {};
+      return (told: {...(j['told'] as List).cast<String>()}, seen: {...(j['seen'] as List).cast<String>()}, shown: j['shown'] as String?);
+    } catch (_) {
+      return (told: <String>{}, seen: <String>{}, shown: null);
+    }
+  }
+
+  static Future<void> saveTold(Told t) => _save('told_v1', {'told': [...t.told], 'seen': [...t.seen], 'shown': t.shown});
 
   static Future<String>? _key;
 
