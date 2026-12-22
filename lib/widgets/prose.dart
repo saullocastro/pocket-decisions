@@ -1,0 +1,104 @@
+import 'package:material_ui/material_ui.dart';
+
+/// Shows the little markup that questions use: paragraphs, lists, code and
+/// bold text. Anything else is shown as it was written.
+class Prose extends StatelessWidget {
+  const Prose(this.text, {super.key, this.style});
+
+  final String text;
+  final TextStyle? style;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final base = style ?? theme.textTheme.bodyLarge!;
+    final children = <Widget>[];
+    final lines = text.split('\n');
+    var paragraph = <String>[];
+    void flush() {
+      if (paragraph.isEmpty) return;
+      children.add(Text.rich(inline(paragraph.join(' '), base)));
+      paragraph = [];
+    }
+
+    Widget code(String text) => Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Text(text, style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
+          ),
+        );
+
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i], bare = line.trim();
+      final fence = RegExp(r'^(`{3,}|~{3,})').firstMatch(bare)?.group(0);
+      final item = RegExp(r'^(\s*)([-*+]|\d+[.)])\s+(.*)$').firstMatch(line);
+      if (fence != null) {
+        flush();
+        final inside = <String>[];
+        while (++i < lines.length && !lines[i].trim().startsWith(fence)) {
+          inside.add(lines[i]);
+        }
+        children.add(code(inside.join('\n')));
+      } else if (bare.startsWith('|')) {
+        flush();
+        final table = [bare];
+        while (i + 1 < lines.length && lines[i + 1].trim().startsWith('|')) {
+          table.add(lines[++i].trim());
+        }
+        children.add(code(table.join('\n')));
+      } else if (bare.isEmpty) {
+        flush();
+      } else if (item != null) {
+        flush();
+        final mark = item.group(2)!;
+        final words = [item.group(3)!];
+        while (i + 1 < lines.length &&
+            lines[i + 1].startsWith('  ') &&
+            !RegExp(r'^\s*([-*+]|\d+[.)]|`{3,}|~{3,}|\|)').hasMatch(lines[i + 1]) &&
+            lines[i + 1].trim().isNotEmpty) {
+          words.add(lines[++i].trim());
+        }
+        children.add(Padding(
+          padding: EdgeInsets.only(left: 8.0 + 8 * item.group(1)!.length.clamp(0, 6)),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('${'-*+'.contains(mark) ? '•' : mark} ', style: base),
+              Expanded(child: Text.rich(inline(words.join(' '), base))),
+            ],
+          ),
+        ));
+      } else {
+        paragraph.add(bare);
+      }
+    }
+    flush();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (final (i, c) in children.indexed) Padding(padding: EdgeInsets.only(top: i == 0 ? 0 : 10), child: c),
+      ],
+    );
+  }
+
+  /// Bold and `code` within a line.
+  static TextSpan inline(String text, TextStyle? base) {
+    final spans = <TextSpan>[];
+    var end = 0;
+    for (final m in RegExp(r'`([^`]+)`|\*\*(.+?)\*\*').allMatches(text)) {
+      if (m.start > end) spans.add(TextSpan(text: text.substring(end, m.start)));
+      spans.add(m.group(1) != null
+          ? TextSpan(text: m.group(1), style: const TextStyle(fontFamily: 'monospace'))
+          : TextSpan(text: m.group(2), style: const TextStyle(fontWeight: FontWeight.bold)));
+      end = m.end;
+    }
+    if (end < text.length) spans.add(TextSpan(text: text.substring(end)));
+    return TextSpan(style: base, children: spans);
+  }
+}

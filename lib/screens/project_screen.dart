@@ -1,0 +1,309 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../models/overview.dart';
+import '../models/pending.dart';
+import '../services/decisions.dart';
+import '../services/link.dart';
+import '../widgets/empty_state.dart';
+import '../widgets/parts.dart';
+import '../widgets/prose.dart';
+import '../widgets/scope.dart';
+import 'prompts_screen.dart';
+import 'question_screen.dart';
+
+/// What the session of a project is doing, in words.
+String stateOf(Project p) {
+  final s = p.session;
+  if (s == null || !s.running) return 'no session running';
+  return s.working ? 'Claude is working' : 'Claude is idle';
+}
+
+/// Where the project's Claude session runs.
+Future<void> showPlace(BuildContext context, Entry e) {
+  final p = e.project, s = p.session;
+  Widget row(IconData icon, String label, String? value) => value == null
+      ? const SizedBox.shrink()
+      : ListTile(
+          leading: Icon(icon),
+          title: Text(value),
+          subtitle: Text(label),
+          trailing: IconButton(
+            tooltip: 'Copy',
+            icon: const Icon(Icons.copy, size: 20),
+            onPressed: () => Clipboard.setData(ClipboardData(text: value)),
+          ),
+        );
+  return showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (_) => SafeArea(
+      child: ListView(
+        shrinkWrap: true,
+        children: [
+          ListTile(title: Text(p.name, style: Theme.of(context).textTheme.titleLarge), subtitle: Text(stateOf(p))),
+          row(Icons.dns_outlined, 'Machine', e.machine.address),
+          if (s?.host != null && s!.host != e.machine.hostname) row(Icons.computer, 'Its own name', s.host),
+          row(Icons.folder_outlined, 'Folder', s?.dir ?? p.folder),
+          row(Icons.view_quilt_outlined, 'zellij session', s?.zellij),
+          row(Icons.tab, 'zellij tab', s?.tab),
+          row(Icons.description_outlined, 'Questions file', p.file),
+          if (s == null)
+            const ListTile(
+              leading: Icon(Icons.info_outline),
+              title: Text('No Claude session was seen in this folder since the helper was installed.'),
+            ),
+          if (s?.since != null)
+            ListTile(leading: const Icon(Icons.schedule), title: Text('${s!.working ? 'Started' : 'Last active'} ${ago(s.since!)}')),
+        ],
+      ),
+    ),
+  );
+}
+
+/// One project: every question, and how its answers get on.
+class ProjectScreen extends StatelessWidget {
+  const ProjectScreen({super.key, required this.machine, required this.project});
+
+  ProjectScreen.of(Entry e, {super.key})
+      : machine = e.machine.id,
+        project = e.project.key;
+
+  final String machine, project;
+
+  @override
+  Widget build(BuildContext context) {
+    final decisions = DecisionsScope.of(context);
+    final e = decisions.find(machine, project);
+    if (e == null) {
+      return Scaffold(
+        appBar: AppBar(),
+        body: const EmptyState(icon: Icons.folder_off_outlined, title: 'This project is no longer in the list'),
+      );
+    }
+    final p = e.project;
+    final waiting = decisions.waiting(e);
+    final answered = p.questions.where((q) => !decisions.needsAuthor(e, q)).toList();
+    final asked = decisions.pendingOf(e).where((a) => a.kind != null).toList();
+    final theme = Theme.of(context);
+    Widget heading(String text) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
+          child: Text(text, style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+        );
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(p.name),
+        actions: [
+          IconButton(
+            tooltip: 'Where it runs',
+            icon: const Icon(Icons.info_outline),
+            onPressed: () => showPlace(context, e),
+          ),
+          PopupMenuButton<VoidCallback>(
+            onSelected: (f) => f(),
+            itemBuilder: (_) => [
+              PopupMenuItem(value: () => _prompts(context, e, null), child: const Text('Send a prompt')),
+              PopupMenuItem(value: () => _remove(context, e), child: const Text('Remove from the list')),
+            ],
+          ),
+        ],
+      ),
+      body: RefreshIndicator(
+        onRefresh: () => decisions.syncAfresh(const Duration(seconds: 5)),
+        child: ListView(
+          padding: const EdgeInsets.only(bottom: 32),
+          physics: const AlwaysScrollableScrollPhysics(),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (p.topic != null) Text(p.topic!, style: theme.textTheme.titleMedium),
+                  if (p.now != null) Text(p.now!),
+                  const SizedBox(height: 4),
+                  Text(
+                    [e.machine.title, stateOf(p), if (p.changed != null) 'file changed ${ago(p.changed!)}'].join(' · '),
+                    style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
+            MachineNotice(e.machine),
+            if (p.trouble != null) Notice(text: 'On ${e.machine.title}: ${p.trouble}', icon: Icons.hourglass_empty),
+            _status(context, e, asked),
+            for (final s in decisions.strays(e))
+              Notice(
+                text: decisions.closed(e, s.question!)
+                    ? '${s.question} (${s.title}) was closed before your answer arrived. You answered: '
+                        '${s.reply.label}${s.note.isEmpty ? '' : ', ${s.note}'}'
+                    : 'Your answer to ${s.question} (${s.title}) is still on this phone: '
+                        '${s.reason ?? 'the question is not in the file at the moment.'} You answered: '
+                        '${s.reply.label}${s.note.isEmpty ? '' : ', ${s.note}'}',
+                actions: [TextButton(onPressed: () => decisions.discard(s), child: const Text('Dismiss'))],
+              ),
+            if (waiting.isNotEmpty) heading('Waiting for you'),
+            for (final q in waiting) _QuestionTile(e, q),
+            if (waiting.isEmpty && p.status == FileStatus.ok)
+              const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('Nothing waits for you here.'))),
+            if (answered.isNotEmpty) heading('Answered'),
+            for (final q in answered) _QuestionTile(e, q),
+            if (p.recent.isNotEmpty) heading('Settled recently'),
+            for (final c in p.recent)
+              ExpansionTile(
+                leading: const Icon(Icons.task_alt),
+                title: Text(c.title.isEmpty ? c.question : c.title),
+                subtitle: Text([
+                  c.question,
+                  switch (c.how) {
+                    'applied' => 'carried out',
+                    'withdrawn' => 'withdrawn',
+                    'explained' => 'explained: the question was rewritten',
+                    'asked-again' => 'asked again',
+                    'too-late' => 'closed before your answer',
+                    _ => c.how,
+                  },
+                ].join(' · ')),
+                childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                expandedCrossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('You: ${c.reply.label}${c.note.isEmpty ? '' : '. ${c.note}'}'),
+                  if (c.what.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: Prose('Claude: ${c.what}')),
+                ],
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _status(BuildContext context, Entry e, List<Pending> asked) {
+    final p = e.project;
+    if (asked.isNotEmpty || p.asks.isNotEmpty) {
+      final told = asked.isEmpty && p.asks.every((a) => a.typed);
+      final refused = asked.where((a) => a.reason != null).firstOrNull;
+      return Notice(
+        icon: Icons.outgoing_mail,
+        text: refused != null
+            ? 'Your prompt was not accepted yet: ${refused.reason}'
+            : asked.any((a) => a.state == PendingState.waiting)
+                ? 'Your prompt is saved on the phone, to be sent.'
+                : told
+                    ? 'Your prompt was typed into the session.'
+                    : 'Your prompt is on ${e.machine.title}, and is typed as soon as Claude is idle.',
+        actions: [
+          for (final a in asked.where((a) => a.state == PendingState.waiting))
+            TextButton(onPressed: () => DecisionsScope.read(context).discard(a), child: const Text('Don\'t send')),
+          if (asked.isEmpty) TextButton(onPressed: () => _takeBack(context, e), child: const Text('Take it back')),
+        ],
+      );
+    }
+    if (p.status == FileStatus.ok) return const SizedBox.shrink();
+    return Notice(
+      icon: Icons.description_outlined,
+      text: [
+        '${p.status.label}.',
+        for (final m in p.problems.take(5)) '• $m',
+        if (p.problems.length > 5) 'and ${p.problems.length - 5} more',
+      ].join('\n'),
+      actions: [
+        if (p.prompt != null)
+          TextButton(
+            onPressed: () => _prompts(context, e, p.prompt),
+            child: Text(switch (p.status) {
+              FileStatus.missing => 'Ask Claude to write it',
+              FileStatus.older => 'Ask Claude to convert it',
+              _ => 'Ask Claude to mend it',
+            }),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _takeBack(BuildContext context, Entry e) async {
+    final decisions = DecisionsScope.read(context);
+    final link = decisions.open(e.machine);
+    try {
+      for (final a in e.project.asks) {
+        final reply = await link.request({'op': 'cancel', 'project': e.project.key, 'id': a.id});
+        if (reply['error'] != null) throw LinkError('Not taken back: ${reply['error']}');
+      }
+    } on LinkError catch (error) {
+      if (context.mounted) snack(context, error.message);
+    } finally {
+      link.close();
+      await decisions.sync(e.machine.id);
+    }
+  }
+
+  void _prompts(BuildContext context, Entry e, String? kind) => Navigator.push(
+        context,
+        MaterialPageRoute<void>(builder: (_) => PromptsScreen(entry: e, suggested: kind ?? e.project.prompt)),
+      );
+
+  Future<void> _remove(BuildContext context, Entry e) async {
+    final decisions = DecisionsScope.read(context);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Remove ${e.project.name}?'),
+        content: const Text('The helper leaves this folder alone from then on. No file is changed, and you can add it again.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final link = decisions.open(e.machine);
+    try {
+      final reply = await link.request({'op': 'remove', 'path': e.project.folder});
+      if (reply['error'] != null) throw LinkError('${reply['error']}');
+      if (context.mounted) Navigator.pop(context);
+      await decisions.sync(e.machine.id);
+    } on LinkError catch (error) {
+      if (context.mounted) snack(context, error.message);
+    } finally {
+      link.close();
+    }
+  }
+}
+
+class _QuestionTile extends StatelessWidget {
+  const _QuestionTile(this.entry, this.question);
+
+  final Entry entry;
+  final Question question;
+
+  @override
+  Widget build(BuildContext context) {
+    final decisions = DecisionsScope.of(context);
+    final q = question, standing = decisions.standing(entry, q);
+    final p = decisions.pending(entry, q.id);
+    final done = !decisions.needsAuthor(entry, q);
+    return ListTile(
+      title: Text(q.title),
+      subtitle: Padding(
+        padding: const EdgeInsets.only(top: 6),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(q.id),
+            if (!done) Tag.needed(context, q.needed),
+            if (standing == Standing.changed) const Tag('Reworded since your answer', icon: Icons.edit_note),
+            if (q.stuck != null) const Tag('Has a mistake', icon: Icons.build_outlined),
+            if (done) Text('${(p?.reply ?? q.answer!.reply).label} · ${progress(decisions, entry, q)}'),
+          ],
+        ),
+      ),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => Navigator.push(
+        context,
+        MaterialPageRoute<void>(builder: (_) => QuestionScreen(machine: entry.machine.id, project: entry.project.key, question: q.id)),
+      ),
+    );
+  }
+}

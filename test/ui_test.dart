@@ -1,0 +1,782 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:pocket_decisions/models/machine.dart';
+import 'package:pocket_decisions/models/overview.dart';
+import 'package:pocket_decisions/models/pending.dart';
+import 'package:pocket_decisions/services/link.dart';
+import 'package:pocket_decisions/services/store.dart';
+import 'package:pocket_decisions/version.dart';
+import 'package:pocket_decisions/widgets/lock_gate.dart';
+import 'package:pocket_decisions/widgets/prose.dart';
+
+import 'fake.dart';
+
+void main() {
+  late FakeMachine fake;
+
+  setUp(() {
+    fake = FakeMachine();
+    fake.projects = [
+      project('bridge', 'Bridge monitoring', questions: [
+        archive(),
+        question('Q13', 'What should it be called?', needed: 'whenever'),
+      ]),
+    ];
+  });
+
+  Iterable<Map<String, dynamic>> sent(String op) => fake.asked.where((r) => r['op'] == op);
+  FilledButton send(WidgetTester t) => t.widget(find.ancestor(of: find.text('Send'), matching: find.bySubtype<FilledButton>()));
+  String note(WidgetTester t) => t.widget<TextField>(find.byType(TextField)).controller!.text;
+
+  Future<void> tap(WidgetTester t, Finder f) async {
+    await t.ensureVisible(f);
+    await t.tap(f);
+    await t.pumpAndSettle();
+  }
+
+  Future<void> openQuestion(WidgetTester t, String title) async {
+    await tap(t, find.text('Bridge monitoring'));
+    await tap(t, find.text(title));
+  }
+
+  const title = 'Which sampling rate do we keep for the archive?';
+
+  testWidgets('agreeing sends it, and goes on with the next question', (t) async {
+    final d = await start(t, fake);
+    expect(find.text('2 questions wait for you, 1 blocking.'), findsOneWidget);
+    await openQuestion(t, title);
+    await tap(t, find.text('Agree'));
+    await tap(t, find.text('Send'));
+    expect(sent('answer').single, allOf(containsPair('reply', 'agree'), containsPair('wording', 'w-Q12'), containsPair('question', 'Q12')));
+    expect(find.text('What should it be called?'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('an answer of one\'s own needs words', (t) async {
+    final d = await start(t, fake);
+    await openQuestion(t, title);
+    await tap(t, find.text('My answer'));
+    expect(send(t).onPressed, isNull);
+    await t.enterText(find.byType(TextField), '  \n ');
+    await t.pump();
+    expect(send(t).onPressed, isNull);
+    await t.enterText(find.byType(TextField), 'Ask the lab');
+    await t.pump();
+    await tap(t, find.text('Send'));
+    expect(sent('answer').single, allOf(containsPair('reply', 'custom'), containsPair('note', 'Ask the lab')));
+    await end(t, d);
+  });
+
+  testWidgets('tapping an option writes it down, and keeps what was added', (t) async {
+    final d = await start(t, fake);
+    await openQuestion(t, title);
+    await tap(t, find.text('A'));
+    expect(note(t), startsWith('Option A: Keep 200 Hz and buy'));
+    // On a line of its own, or right behind it.
+    for (final own in ['but only for 2025', 'Option Z: none']) {
+      await t.enterText(find.byType(TextField), '${note(t).trim()}${own.startsWith('O') ? '\n' : ' '}$own');
+      await tap(t, find.text('B'));
+      expect(note(t), 'Option B: Keep 50 Hz. Fits, and covers every analysis so far. Cannot be undone.\n$own');
+      await tap(t, find.text('B'));
+      expect(note(t), endsWith('undone.\n$own'));
+      await t.enterText(find.byType(TextField), '');
+      await tap(t, find.text('A'));
+    }
+    await t.enterText(find.byType(TextField), 'x' * 5990);
+    await tap(t, find.text('B'));
+    expect(send(t).onPressed, isNull, reason: 'too long for the helper');
+    await end(t, d);
+  });
+
+  testWidgets('a rewording is shown before it can be answered', (t) async {
+    final d = await start(t, fake);
+    await openQuestion(t, title);
+    await tap(t, find.text('Explain more'));
+    await t.enterText(find.byType(TextField), 'Which analysis?');
+    fake.projects = [
+      project('bridge', 'Bridge monitoring', questions: [archive()..addAll({'text': 'Now 3 TB.', 'wording': 'new'})]),
+    ];
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.text('Now 3 TB.', findRichText: true), findsNothing, reason: 'the text does not change under the reader');
+    await tap(t, find.text('Look at the new wording first'));
+    expect(sent('answer'), isEmpty);
+    await tap(t, find.text('Show the new wording'));
+    expect(find.text('Now 3 TB.', findRichText: true), findsOneWidget);
+    expect(note(t), 'Which analysis?');
+    await tap(t, find.text('Send'));
+    expect(sent('answer').single, containsPair('wording', 'new'));
+    await end(t, d);
+  });
+
+  testWidgets('what was being written is kept when the question goes', (t) async {
+    final d = await start(t, fake);
+    await openQuestion(t, title);
+    await tap(t, find.text('My answer'));
+    await t.enterText(find.byType(TextField), 'A long thought');
+    fake.projects = [project('bridge', 'Bridge monitoring')];
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.textContaining('A long thought'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('a draft is there after a restart', (t) async {
+    var d = await start(t, fake);
+    await openQuestion(t, title);
+    await tap(t, find.text('My answer'));
+    await t.enterText(find.byType(TextField), 'Half a thought');
+    await t.pump(const Duration(seconds: 1));
+    final drafts = jsonEncode(await Store.drafts());
+    await end(t, d);
+    d = await start(t, fake, saved: {'drafts_v1': drafts});
+    await openQuestion(t, title);
+    expect(note(t), 'Half a thought');
+    await end(t, d);
+  });
+
+  testWidgets('a draft stays with its reply', (t) async {
+    for (final (label, name) in [('Explain more', 'explain'), ('Agree', 'agree')]) {
+      fake.asked.clear();
+      final d = await start(t, fake);
+      await openQuestion(t, title);
+      // Also when the reply is chosen after the words.
+      await tap(t, find.text('My answer'));
+      await t.enterText(find.byType(TextField), 'Which analysis?');
+      await tap(t, find.text(label));
+      await t.pageBack();
+      await t.pumpAndSettle();
+      await tap(t, find.text(title));
+      expect(note(t), 'Which analysis?');
+      await tap(t, find.text('Send'));
+      expect(sent('answer').single, allOf(containsPair('reply', name), containsPair('note', 'Which analysis?')));
+      await end(t, d);
+    }
+  });
+
+  testWidgets('a changed answer is not lost by looking away', (t) async {
+    fake.projects = [
+      project('bridge', 'Bridge monitoring', questions: [
+        archive()..['answer'] = {'id': 'a', 'reply': 'custom', 'note': 'OLD', 'at': '', 'stands': 'current', 'typed': true, 'delivered': false},
+      ]),
+    ];
+    final d = await start(t, fake);
+    Future<void> again() async {
+      await t.pageBack();
+      await t.pumpAndSettle();
+      await tap(t, find.text(title));
+    }
+
+    await openQuestion(t, title);
+    await tap(t, find.text('Change'));
+    expect(note(t), 'OLD');
+    await again();
+    expect(find.text('Change'), findsOneWidget, reason: 'nothing was written');
+    await tap(t, find.text('Change'));
+    await t.enterText(find.byType(TextField), 'A long new answer');
+    await again();
+    expect(note(t), 'A long new answer');
+    await t.enterText(find.byType(TextField), '');
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget, reason: 'to write something else');
+    await tap(t, find.text('Keep it as it was'));
+    expect(find.text('OLD'), findsOneWidget);
+    await again();
+    expect(find.text('OLD'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('without a connection the last questions stay, and an answer waits', (t) async {
+    final d = await start(t, fake);
+    fake.error = LinkError('Could not reach Lab server.');
+    await openQuestion(t, title);
+    await tap(t, find.text('Agree'));
+    await tap(t, find.text('Send'));
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.textContaining('1 thing you sent is still only on this phone'), findsOneWidget);
+    expect(find.text('Not sent yet'), findsOneWidget);
+    await tap(t, find.text('Bridge monitoring'));
+    expect(find.textContaining('Saved on the phone, to be sent'), findsOneWidget);
+    expect(find.textContaining('Could not reach Lab server.'), findsOneWidget);
+    fake.error = null;
+    await tap(t, find.text('Try again'));
+    expect(sent('answer').toList(), hasLength(2));
+    expect(sent('answer').map((a) => a['id']).toSet(), hasLength(1));
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.textContaining('only on this phone'), findsNothing);
+    await end(t, d);
+  });
+
+  testWidgets('an answer that could not be saved is not taken for given', (t) async {
+    final d = await start(t, fake);
+    await openQuestion(t, title);
+    await tap(t, find.text('Explain more'));
+    await t.enterText(find.byType(TextField), 'Why?');
+    _Odd.use().onWrite = _Odd.full;
+    await tap(t, find.text('Send'));
+    expect(find.textContaining('Could not save'), findsOneWidget);
+    expect(note(t), 'Why?');
+    expect(sent('answer'), isEmpty);
+    expect(d.outbox, isEmpty);
+    await end(t, d);
+  });
+
+  testWidgets('an answer that arrived counts, also before the next overview', (t) async {
+    final d = await start(t, fake);
+    fake.reply = (r) => r['op'] == 'list' ? throw LinkError('lost') : null;
+    await openQuestion(t, title);
+    await tap(t, find.text('Agree'));
+    await tap(t, find.text('Send'));
+    expect(sent('answer'), hasLength(1));
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.textContaining('Claude hasn\'t read it yet'), findsOneWidget);
+    // Another computer now: it doesn't have it.
+    fake.error = LinkError('away');
+    await d.saveMachine(Machine(id: 'm1', hostname: 'other', username: 'ada'));
+    expect((await Store.outbox()).single.state, PendingState.waiting);
+    fake
+      ..reply = null
+      ..error = null
+      ..asked.clear();
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(sent('answer'), hasLength(1));
+    await end(t, d);
+  });
+
+  testWidgets('erases a key that can\'t be read, or everything if need be', (t) async {
+    for (final deletes in [true, false]) {
+      fake.error = KeyUnreadable('bad');
+      final d = await start(t, fake);
+      final inner = FlutterSecureStoragePlatform.instance, odd = _Odd.use();
+      var bad = true;
+      odd
+        ..onRead = (key, options) async {
+          if (bad && options['resetOnError'] == 'true') {
+            bad = false;
+            await inner.deleteAll(options: options);
+          }
+          if (bad && (key == 'key_v1' || !deletes)) throw PlatformException(code: 'bad');
+        }
+        ..onDelete = (key) async {
+          if (!deletes) throw PlatformException(code: 'bad');
+          if (key == 'key_v1') bad = false;
+        };
+      fake.error = KeyRefused(lab);
+      await tap(t, find.text('Erase it'));
+      await tap(t, find.text('Erase'));
+      expect(find.textContaining('Could not erase'), findsNothing);
+      expect(await Store.key(), contains('PRIVATE KEY'));
+      expect(await Store.machines(), deletes ? hasLength(1) : isEmpty);
+      if (deletes) expect(find.text('Set up'), findsOneWidget);
+      await end(t, d);
+    }
+  });
+
+  testWidgets('an answer sent while its machine is edited reaches the new one', (t) async {
+    final d = await start(t, fake), e = d.projects.single;
+    Future<void>? edited;
+    _Odd.use().onWrite = (key) async {
+      if (key != 'overview_m1' || edited != null) return;
+      edited = d.saveMachine(Machine(id: 'm1', hostname: 'other', username: 'ada'));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    };
+    await d.answer(e, e.project.questions.first, Reply.agree, '');
+    await t.pumpAndSettle(const Duration(milliseconds: 10));
+    await edited;
+    await t.pumpAndSettle();
+    expect(sent('answer'), hasLength(2));
+    expect(d.outbox, isEmpty);
+    await end(t, d);
+  });
+
+  testWidgets('an answer to an earlier wording is no answer, whatever can be saved', (t) async {
+    final d = await start(t, fake), e = d.projects.single;
+    _Odd.use().onWrite = (key) async => key == 'overview_m1' ? await _Odd.full() : null;
+    fake.reply = (r) {
+      if (r['op'] != 'answer') return null;
+      fake.projects = [
+        project('bridge', 'Bridge monitoring', questions: [
+          archive()..['answer'] = {'id': r['id'], 'reply': 'agree', 'note': '', 'at': '', 'stands': 'changed', 'typed': false, 'delivered': false},
+        ]),
+      ];
+      return null;
+    };
+    await d.answer(e, e.project.questions.first, Reply.agree, '');
+    await t.pumpAndSettle();
+    expect(d.outbox.single.state, PendingState.sent);
+    expect(d.waiting(d.projects.single), hasLength(1));
+    await end(t, d);
+  });
+
+  testWidgets('says so when sending takes long, and why it was refused', (t) async {
+    final d = await start(t, fake);
+    fake.hold = Completer();
+    final e = d.projects.single;
+    await d.answer(e, e.project.questions.first, Reply.agree, '');
+    await t.pump(const Duration(seconds: 9));
+    expect(find.textContaining('only on this phone'), findsNothing);
+    await t.pump(const Duration(seconds: 2));
+    expect(d.state('m1').busy, isTrue);
+    expect(find.textContaining('1 thing you sent is still only on this phone'), findsOneWidget);
+    fake.reply = (r) => r['op'] == 'answer' ? {'version': 1, 'error': 'No space left on the disk.'} : null;
+    fake.hold!.complete();
+    await t.pumpAndSettle();
+    expect(find.textContaining('only on this phone. No space left on the disk.'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('what is taken back during a sync is not sent', (t) async {
+    final d = await start(t, fake), e = d.projects.single;
+    fake.error = LinkError('away');
+    for (final q in e.project.questions) {
+      await d.answer(e, q, Reply.agree, '');
+    }
+    await t.pump();
+    fake
+      ..error = null
+      ..asked.clear()
+      ..hold = Completer();
+    final sync = d.syncAll();
+    await t.pump();
+    await d.discard(d.outbox.last);
+    fake.hold!.complete();
+    await sync;
+    expect(sent('answer').map((a) => a['question']), ['Q12']);
+    await end(t, d);
+  });
+
+  testWidgets('a machine that is edited is asked at its new address at once', (t) async {
+    final d = await start(t, fake);
+    fake.hold = Completer();
+    unawaited(d.syncAll());
+    await t.pump();
+    fake.asked.clear();
+    await d.saveMachine(Machine(id: 'm1', hostname: 'other', username: 'ada'));
+    await t.pumpAndSettle();
+    expect((d.state('m1').busy, fake.asked.length), (false, 1));
+    fake.hold = Completer();
+    unawaited(d.syncAll());
+    await t.pump();
+    await d.removeMachine(d.machines.single);
+    expect(fake.hungUp, 2);
+    await end(t, d);
+  });
+
+  testWidgets('only a real absence starts a sync over', (t) async {
+    final d = await start(t, fake);
+    void go(List<AppLifecycleState> states) => states.forEach(t.binding.handleAppLifecycleStateChanged);
+    fake.hold = Completer();
+    unawaited(d.syncAll());
+    await t.pump(const Duration(seconds: 1));
+    go([AppLifecycleState.inactive, AppLifecycleState.resumed]);
+    expect(fake.hungUp, 0);
+    go([AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+    go([AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+    expect(fake.hungUp, 1);
+    await t.pumpAndSettle();
+    await end(t, d);
+  });
+
+  testWidgets('what is being written stays when an answer turns up', (t) async {
+    final d = await start(t, fake);
+    await openQuestion(t, title);
+    await tap(t, find.text('My answer'));
+    await t.enterText(find.byType(TextField), 'A long new answer');
+    fake.projects = [
+      project('bridge', 'Bridge monitoring', questions: [
+        archive()..['answer'] = {'id': 'a', 'reply': 'custom', 'note': 'OLD', 'at': '', 'stands': 'current', 'typed': true, 'delivered': false},
+      ]),
+    ];
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.text('Changing your answer'), findsOneWidget);
+    expect(note(t), 'A long new answer');
+    await tap(t, find.text('Keep it as it was'));
+    expect(find.text('OLD'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('of two answers at once, only the one that failed is taken back', (t) async {
+    final d = await start(t, fake), e = d.projects.single;
+    fake.error = LinkError('away');
+    var refused = false;
+    _Odd.use().onWrite = (_) async {
+      if (refused) return;
+      refused = true;
+      await _Odd.full();
+    };
+    final first = d.answer(e, e.project.questions[0], Reply.agree, ''), second = d.answer(e, e.project.questions[1], Reply.agree, '');
+    await expectLater(first, throwsA(anything));
+    await second;
+    await t.pump();
+    expect(d.outbox.map((p) => p.question), ['Q13']);
+    expect((await Store.outbox()).map((p) => p.question), ['Q13']);
+    await end(t, d);
+  });
+
+  testWidgets('what could not be read is not overwritten', (t) async {
+    final machines = jsonEncode([lab.toJson()]);
+    final d = await start(t, fake, saved: {'outbox_v1': 'broken', 'drafts_v1': '{"m1/bridge/Q12":{"reply":"agree","note":"n"}}'});
+    expect(find.text('Could not read what is saved on this phone'), findsOneWidget);
+    expect(find.byTooltip('Machines'), findsNothing);
+    await expectLater(d.saveMachine(Machine(id: 'm2', hostname: 'b', username: 'u')), throwsStateError);
+    await expectLater(d.removeMachine(lab), throwsStateError);
+    await d.saveDrafts();
+    expect(jsonEncode([for (final m in await Store.machines()) m.toJson()]), machines);
+    await expectLater(Store.outbox(), throwsFormatException);
+    expect((await Store.drafts()).values.single.note, 'n');
+    await tap(t, find.text('Erase what can\'t be read'));
+    await tap(t, find.text('Cancel'));
+    expect(d.loaded, isFalse);
+    await tap(t, find.text('Erase what can\'t be read'));
+    await tap(t, find.text('Erase'));
+    expect(find.text('Bridge monitoring'), findsOneWidget);
+    expect(d.outbox, isEmpty);
+    expect((await Store.drafts()).values.single.note, 'n');
+    await end(t, d);
+  });
+
+  testWidgets('a file with a mistake does not make questions look closed', (t) async {
+    final d = await start(t, fake);
+    fake.reply = (r) => r['op'] == 'answer' ? {'version': 1, 'error': 'Mend the file first.'} : null;
+    await openQuestion(t, title);
+    await tap(t, find.text('My answer'));
+    await t.enterText(find.byType(TextField), 'Ask the lab');
+    await t.pump();
+    await tap(t, find.text('Send'));
+    await tap(t, find.text('My answer'));
+    fake.projects = [project('bridge', 'Bridge monitoring', more: {
+      'status': 'problems', 'prompt': 'mend', 'problems': ['a code block is not closed'], //
+      'recent': [
+        for (final (q, how) in [('Q12', 'explained'), ('Q13', 'asked-again')])
+          {'question': q, 'title': 'T', 'reply': 'explain', 'note': '', 'how': how, 'what': ''},
+      ],
+    })];
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.text('Q13 can\'t be read at the moment'), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.textContaining('was closed before'), findsNothing);
+    expect(find.textContaining('Your answer to Q12'), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.text('Nothing waits for you in the files that can be read.'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('Send stays in sight above the keyboard', (t) async {
+    for (final (size, keyboard) in [(const Size(375, 667), 260.0), (const Size(667, 375), 200.0), (const Size(667, 375), 260.0)]) {
+      final d = await start(t, fake, size: size);
+      await openQuestion(t, title);
+      await tap(t, find.text('My answer'));
+      t.view.viewInsets = FakeViewPadding(bottom: keyboard * 2);
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField), 'One\ntwo\nthree\nfour\nfive\nsix');
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('Send').hitTestable(), findsOneWidget, reason: '$size');
+      expect(t.getBottomLeft(find.text('Send')).dy, lessThan(size.height - keyboard));
+      t.view.resetViewInsets();
+      await end(t, d);
+    }
+  });
+
+  testWidgets('prompts that make no sense', (t) async {
+    fake.reply = (r) => r['op'] == 'prompts' ? {'version': 1, 'prompts': [1, 2]} : null;
+    fake.projects = [project('paper', 'Paper', more: {'status': 'older', 'prompt': 'convert'})];
+    final d = await start(t, fake);
+    await tap(t, find.text('Paper'));
+    await tap(t, find.text('Ask Claude to convert it'));
+    expect(find.textContaining('gave no proper answer'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('the prompt that fits is offered, shown and sent', (t) async {
+    fake.projects = [project('paper', 'Paper', more: {'status': 'older', 'prompt': 'convert'})];
+    final d = await start(t, fake);
+    expect(find.text('Questions file in an older layout'), findsOneWidget);
+    await tap(t, find.text('Paper'));
+    await tap(t, find.text('Ask Claude to convert it'));
+    expect(find.text('Convert the file. Keep the meaning of every open question.'), findsOneWidget);
+    await tap(t, find.text('Send'));
+    expect(sent('ask').single, containsPair('kind', 'convert'));
+    await end(t, d);
+  });
+
+  testWidgets('folders are browsed and chosen', (t) async {
+    final d = await start(t, fake);
+    await tap(t, find.byTooltip('Add a project'));
+    await tap(t, find.text('paper'));
+    expect(sent('browse').last, containsPair('path', '/home/ada/paper'));
+    await tap(t, find.byType(Checkbox).last);
+    expect(sent('add').single, containsPair('path', '/home/ada/paper'));
+    await tap(t, find.byType(Checkbox).first);
+    expect(sent('remove').single, containsPair('path', '/home/ada/bridge'));
+    await end(t, d);
+  });
+
+  testWidgets('the place of the session', (t) async {
+    final d = await start(t, fake);
+    await tap(t, find.byTooltip('Where it runs'));
+    for (final s in ['ada@lab.example.org', 'node12', '/home/ada/bridge', 'studies']) {
+      expect(find.text(s), findsOneWidget);
+    }
+    await end(t, d);
+  });
+
+  testWidgets('a new host key is shown before it is trusted', (t) async {
+    fake.error = UnknownHost(lab, 'ssh-ed25519', 'SHA256:abc', base64Decode('AAAAC3NzaC1lZDI1NTE5AAAAIB4SNzCqPtJ1OBR8GZ1y1XG0ZOoDTuPnq4gtDf3XcDPc'), changed: false);
+    final d = await start(t, fake);
+    await tap(t, find.text('Check the key'));
+    expect(find.textContaining('SHA256:abc'), findsOneWidget);
+    await tap(t, find.text('Cancel'));
+    expect(await Store.knownHosts(), isEmpty);
+    await tap(t, find.text('Check the key'));
+    fake.error = null;
+    await tap(t, find.text('Trust'));
+    expect(await Store.knownHosts(), contains('lab.example.org ssh-ed25519'));
+    expect(find.text('Bridge monitoring'), findsOneWidget);
+    await end(t, d);
+  });
+
+  group('the lock', () {
+    void go(WidgetTester t, List<AppLifecycleState> states) => states.forEach(t.binding.handleAppLifecycleStateChanged);
+    const leave = [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused];
+    const back = [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed];
+
+    testWidgets('keeps the app shut until it is the author', (t) async {
+      var allowed = false, asked = 0;
+      LockGate.debugAsk = () async {
+        asked++;
+        return allowed;
+      };
+      final d = await start(t, fake);
+      expect(find.text('Unlock'), findsOneWidget);
+      expect(find.text('Bridge monitoring').hitTestable(), findsNothing);
+      allowed = true;
+      await tap(t, find.text('Unlock'));
+      expect(find.text('Bridge monitoring').hitTestable(), findsOneWidget);
+      // A moment away is fine; longer is not.
+      go(t, leave);
+      await t.pump(const Duration(seconds: 30));
+      go(t, back);
+      await t.pumpAndSettle();
+      expect(asked, 2);
+      allowed = false;
+      go(t, leave);
+      await t.pump(const Duration(seconds: 90));
+      go(t, back);
+      await t.pumpAndSettle();
+      expect(asked, 3);
+      expect(find.text('Bridge monitoring').hitTestable(), findsNothing);
+      await end(t, d);
+    });
+
+    testWidgets('covers what is on the screen, and stops the back button', (t) async {
+      final d = await start(t, fake);
+      await openQuestion(t, title);
+      go(t, leave);
+      go(t, [AppLifecycleState.hidden]);
+      await t.pump(const Duration(milliseconds: 1));
+      go(t, [AppLifecycleState.inactive]);
+      await t.pump();
+      expect(find.text(title).hitTestable(), findsNothing);
+      go(t, [AppLifecycleState.resumed]);
+      await t.pumpAndSettle();
+      expect(find.text('Agree').hitTestable(), findsOneWidget);
+      LockGate.debugAsk = () async => false;
+      go(t, leave);
+      await t.pump(const Duration(seconds: 90));
+      go(t, back);
+      await t.pumpAndSettle();
+      expect(await t.binding.handlePopRoute(), isTrue);
+      await t.pumpAndSettle();
+      LockGate.debugAsk = () async => true;
+      await tap(t, find.text('Unlock'));
+      expect(find.text('Agree').hitTestable(), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.text('Agree'), findsNothing);
+      await end(t, d);
+    });
+
+    testWidgets('holds against the back gesture', (t) async {
+      final d = await start(t, fake);
+      await openQuestion(t, title);
+      Future<void> gesture() async {
+        for (final (method, args) in [
+          ('startBackGesture', <String, Object?>{'touchOffset': [5.0, 300.0], 'progress': 0.0, 'swipeEdge': 0}),
+          ('commitBackGesture', null),
+        ]) {
+          await t.binding.defaultBinaryMessenger.handlePlatformMessage(
+              'flutter/backgesture', const StandardMethodCodec().encodeMethodCall(MethodCall(method, args)), (_) {});
+        }
+        await t.pumpAndSettle();
+      }
+
+      LockGate.debugAsk = () async => false;
+      go(t, leave);
+      await t.pump(const Duration(seconds: 90));
+      go(t, back);
+      await t.pumpAndSettle();
+      await gesture();
+      LockGate.debugAsk = () async => true;
+      await tap(t, find.text('Unlock'));
+      expect(find.text('Agree').hitTestable(), findsOneWidget);
+      await gesture();
+      expect(find.text('Agree'), findsNothing);
+      await end(t, d);
+    });
+
+    testWidgets('uncovers the app beside another one', (t) async {
+      final d = await start(t, fake);
+      final question = find.text('Bridge monitoring').hitTestable();
+      go(t, leave);
+      go(t, [AppLifecycleState.hidden, AppLifecycleState.inactive]);
+      await t.pump();
+      expect(question, findsNothing);
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(question, findsOneWidget);
+      LockGate.debugAsk = () async => false;
+      go(t, [AppLifecycleState.hidden, AppLifecycleState.paused]);
+      await t.pump(const Duration(seconds: 90));
+      go(t, [AppLifecycleState.hidden, AppLifecycleState.inactive]);
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(find.text('Unlock'), findsOneWidget);
+      go(t, [AppLifecycleState.resumed]);
+      await t.pump();
+      await end(t, d);
+    });
+
+    testWidgets('only the author turns it off', (t) async {
+      final d = await start(t, fake);
+      await tap(t, find.byTooltip('Settings'));
+      LockGate.debugAsk = () async => false;
+      await tap(t, find.byType(Switch));
+      expect(await Store.lock(), isTrue);
+      LockGate.debugAsk = () async => true;
+      await tap(t, find.byType(Switch));
+      expect(await Store.lock(), isFalse);
+      await end(t, d);
+    });
+
+    testWidgets('can be turned off', (t) async {
+      LockGate.debugAsk = () async => false;
+      final d = await start(t, fake, saved: {'lock': 'off'});
+      expect(find.text('Bridge monitoring').hitTestable(), findsOneWidget);
+      await end(t, d);
+    });
+  });
+
+  testWidgets('dark, light or as the phone, and remembered', (t) async {
+    Brightness shown() => Theme.of(t.element(find.byType(Scaffold).last)).brightness;
+    t.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    addTearDown(t.platformDispatcher.clearAllTestValues);
+    var d = await start(t, fake);
+    expect(shown(), Brightness.dark);
+    await tap(t, find.byTooltip('Settings'));
+    await tap(t, find.text('Light'));
+    expect(shown(), Brightness.light);
+    t.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+    await tap(t, find.text('Dark'));
+    expect(shown(), Brightness.dark);
+    final saved = (await Store.appearance())!;
+    await end(t, d);
+    d = await start(t, fake, saved: {'appearance': saved});
+    expect(shown(), Brightness.dark);
+    await end(t, d);
+  });
+
+  testWidgets('a prompt is taken back', (t) async {
+    fake.projects = [project('paper', 'Paper', more: {'status': 'older', 'prompt': 'convert', 'asks': [{'id': 'abcdef', 'kind': 'convert', 'at': '', 'typed': false}]})];
+    final d = await start(t, fake);
+    await tap(t, find.text('Paper'));
+    await tap(t, find.text('Take it back'));
+    expect(sent('cancel').single, containsPair('id', 'abcdef'));
+    await end(t, d);
+  });
+
+  testWidgets('fits a small phone with large letters', (t) async {
+    t.platformDispatcher.textScaleFactorTestValue = 1.8;
+    addTearDown(t.platformDispatcher.clearAllTestValues);
+    fake.projects.add(project('p', 'A project with a rather long name that goes on', more: {'status': 'problems', 'prompt': 'mend', 'trouble': 'something is written at its prompt'}));
+    final d = await start(t, fake, size: const Size(320, 568));
+    await tap(t, find.byTooltip('Where it runs').first);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    await openQuestion(t, title);
+    await tap(t, find.text('Agree'));
+    t.view.viewInsets = const FakeViewPadding(bottom: 500);
+    await t.pumpAndSettle();
+    t.view.resetViewInsets();
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    await end(t, d);
+  });
+
+  testWidgets('shows lists, code and tables', (t) async {
+    await t.pumpWidget(const MaterialApp(
+      home: Scaffold(body: Prose('One\ntwo.\n\n- a **bold** `item`\n  goes on\n1. first\n\n```\nx = 1\n\ny = 2\n```\n| a | b |\n| 1 | 2 |')),
+    ));
+    for (final s in ['One two.', 'a bold item goes on', 'first', 'x = 1\n\ny = 2', '| a | b |\n| 1 | 2 |']) {
+      expect(find.text(s, findRichText: true), findsOneWidget, reason: s);
+    }
+  });
+
+  test('the version is the same everywhere', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    expect(RegExp(r'^version: ([\d.]+)\+', multiLine: true).firstMatch(pubspec)!.group(1), appVersion);
+  });
+}
+
+/// The phone's storage, with something happening before each step.
+class _Odd extends FlutterSecureStoragePlatform {
+  _Odd(this.inner);
+  final FlutterSecureStoragePlatform inner;
+  Future<void> Function(String key)? onWrite, onDelete;
+  Future<void> Function(String key, Map<String, String> options)? onRead;
+
+  static _Odd use() => FlutterSecureStoragePlatform.instance = _Odd(FlutterSecureStoragePlatform.instance);
+  static Future<void> full([Object? _]) async => throw PlatformException(code: 'full');
+
+  @override
+  Future<void> write({required String key, required String value, required Map<String, String> options}) async {
+    await onWrite?.call(key);
+    await inner.write(key: key, value: value, options: options);
+  }
+
+  @override
+  Future<String?> read({required String key, required Map<String, String> options}) async {
+    await onRead?.call(key, options);
+    return inner.read(key: key, options: options);
+  }
+
+  @override
+  Future<void> delete({required String key, required Map<String, String> options}) async {
+    await onDelete?.call(key);
+    await inner.delete(key: key, options: options);
+  }
+
+  @override
+  Future<bool> containsKey({required String key, required Map<String, String> options}) => inner.containsKey(key: key, options: options);
+  @override
+  Future<void> deleteAll({required Map<String, String> options}) => inner.deleteAll(options: options);
+  @override
+  Future<Map<String, String>> readAll({required Map<String, String> options}) => inner.readAll(options: options);
+}

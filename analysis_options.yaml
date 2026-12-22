@@ -1,0 +1,6 @@
+analyzer:
+  exclude:
+    - build/**
+    - third_party/**
+  language:
+    strict-casts: false

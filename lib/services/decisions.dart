@@ -1,0 +1,395 @@
+import 'dart:async';
+
+import 'package:clock/clock.dart';
+import 'package:flutter/foundation.dart';
+
+import '../models/machine.dart';
+import '../models/overview.dart';
+import '../models/pending.dart';
+import 'link.dart';
+import 'store.dart';
+
+/// What is known of one machine.
+class MachineState {
+  Overview? overview;
+
+  /// When [overview] was fetched, or null for one kept from an earlier run
+  /// of an older app.
+  DateTime? at;
+  LinkError? error;
+  bool busy = false;
+}
+
+/// Where a question stands for the author.
+enum Standing {
+  /// It waits for an answer.
+  open,
+
+  /// It was reworded after, or before, the answer: it waits again.
+  changed,
+
+  /// Answered on the phone, not yet on the machine.
+  waiting,
+
+  /// The machine has the answer.
+  answered,
+}
+
+typedef Entry = ({Machine machine, Project project});
+
+/// The machines, their questions, and the answers on their way: what the
+/// screens show. Answers are saved on the phone before they are sent.
+class Decisions extends ChangeNotifier {
+  Decisions({Link Function(Machine)? link}) : _link = link ?? SshLink.new;
+
+  final Link Function(Machine) _link;
+  final Map<String, MachineState> _states = {};
+  final Map<String, Future<void>> _running = {};
+  final Map<String, ({Link link, DateTime since})> _links = {};
+  final Set<String> _again = {};
+  List<Machine> machines = [];
+  List<Pending> outbox = [];
+  Map<String, Draft> _drafts = {};
+  bool loaded = false;
+  bool _disposed = false;
+  Timer? _draftTimer, _late;
+  final Map<String, List<Timer>> _looks = {};
+
+  MachineState state(String machine) => _states.putIfAbsent(machine, MachineState.new);
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _draftTimer?.cancel();
+    _late?.cancel();
+    _looks.values.expand((t) => t).forEach((t) => t.cancel());
+    super.dispose();
+  }
+
+  void _changed() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> load() async {
+    // All or nothing: saving what was read halfway would lose the rest.
+    final (m, o, d) = (await Store.machines(), await Store.outbox(), await Store.drafts());
+    machines = m;
+    outbox = o;
+    _drafts = d;
+    for (final m in machines) {
+      final saved = await Store.overview(m.id);
+      if (saved == null) continue;
+      state(m.id)
+        ..overview = Overview((saved['overview'] as Map).cast())
+        ..at = DateTime.tryParse('${saved['at']}');
+    }
+    loaded = true;
+    _changed();
+  }
+
+  /// Before what is saved has been read, a change would overwrite it.
+  void _mustBeLoaded() {
+    if (!loaded) throw StateError('What is saved on this phone could not be read yet.');
+  }
+
+  // -------------------------------------------------------------- reading
+
+  List<Entry> get projects => [
+        for (final m in machines)
+          for (final p in state(m.id).overview?.projects ?? const <Project>[]) (machine: m, project: p),
+      ]..sort((a, b) {
+          int count(Entry e, [Needed? n]) =>
+              e.project.questions.where((q) => (n == null || q.needed == n) && needsAuthor(e, q)).length;
+          var c = count(b, Needed.blocking).compareTo(count(a, Needed.blocking));
+          if (c == 0) c = count(b).compareTo(count(a));
+          return c != 0 ? c : a.project.name.toLowerCase().compareTo(b.project.name.toLowerCase());
+        });
+
+  /// The project as it is now, or null once it is gone.
+  Entry? find(String machine, String project) {
+    for (final m in machines) {
+      if (m.id != machine) continue;
+      for (final p in state(m.id).overview?.projects ?? const <Project>[]) {
+        if (p.key == project) return (machine: m, project: p);
+      }
+    }
+    return null;
+  }
+
+  Iterable<Pending> pendingOf(Entry e) =>
+      outbox.where((p) => p.machine == e.machine.id && p.project == e.project.key);
+
+  Pending? pending(Entry e, String question) => pendingOf(e).where((p) => p.question == question).lastOrNull;
+
+  Standing standing(Entry e, Question q) {
+    final p = pending(e, q.id);
+    // Once the overview shows the answer itself, that is what counts.
+    final shown = p?.state == PendingState.sent && q.answer?.id == p?.id;
+    if (p != null && p.state != PendingState.closed && !shown) {
+      // One that was sent for another wording than the one now shown is
+      // for the machine to judge; it says "changed" if it is refused.
+      return switch (p.state) {
+        PendingState.changed => Standing.changed,
+        PendingState.sent => Standing.answered,
+        _ => Standing.waiting,
+      };
+    }
+    final a = q.answer;
+    if (a == null) return Standing.open;
+    return a.stale ? Standing.changed : Standing.answered;
+  }
+
+  bool needsAuthor(Entry e, Question q) => standing(e, q).index <= Standing.changed.index;
+
+  /// How long something may be on its way before that is said.
+  static const _soon = Duration(seconds: 10);
+
+  /// What is still only on this phone, apart from what was sent just now.
+  List<Pending> unsent([Entry? e]) => (e == null ? outbox : pendingOf(e)).where((p) {
+        final s = state(p.machine);
+        return p.state == PendingState.waiting && (!s.busy || s.error != null || clock.now().difference(p.at) >= _soon);
+      }).toList();
+
+  /// Whether a question was closed, rather than missing from a file that is
+  /// being edited. One that was explained, or asked again, is still open.
+  bool closed(Entry e, String question) =>
+      pending(e, question)?.state == PendingState.closed ||
+      e.project.recent.any((c) => c.question == question && c.how != 'explained' && c.how != 'asked-again');
+
+  /// Answers whose question, or whole project, was gone when they arrived.
+  List<Pending> strays(Entry e) => pendingOf(e)
+      .where((p) => p.kind == null && p.state != PendingState.sent)
+      .where((p) => p.state == PendingState.closed || !e.project.questions.any((q) => q.id == p.question))
+      .toList();
+
+  List<Pending> get lost => outbox
+      .where((p) => state(p.machine).overview != null && p.state != PendingState.sent && find(p.machine, p.project) == null)
+      .toList();
+
+  /// The questions that wait for the author, the most urgent first.
+  List<Question> waiting(Entry e) {
+    final found = e.project.questions.where((q) => needsAuthor(e, q)).toList();
+    return [for (final n in Needed.values) ...found.where((q) => q.needed == n)];
+  }
+
+  // ------------------------------------------------------------- changing
+
+  Future<void> _saveOutbox() => Store.saveOutbox(outbox);
+
+  /// Answers a question. Returns once the answer is safe on the phone.
+  Future<void> answer(Entry e, Question q, Reply reply, String note) async {
+    final p = Pending(
+      id: Pending.newId(),
+      machine: e.machine.id,
+      project: e.project.key,
+      at: clock.now(),
+      question: q.id,
+      title: q.title,
+      wording: q.wording,
+      reply: reply,
+      note: note.trim(),
+    );
+    // It takes the place of an earlier one.
+    await _put(p, (o) => o.machine == p.machine && o.project == p.project && o.question == p.question);
+    setDraft(e, q.id, null, '');
+  }
+
+  /// Sends a standard prompt to the project's session.
+  Future<void> ask(Entry e, String kind) => _put(
+        Pending(id: Pending.newId(), machine: e.machine.id, project: e.project.key, at: clock.now(), kind: kind),
+        (o) => o.machine == e.machine.id && o.project == e.project.key && o.kind == kind,
+      );
+
+  Future<void> _put(Pending p, bool Function(Pending) replaced) async {
+    _mustBeLoaded();
+    final old = outbox.where(replaced).toList();
+    outbox = [...outbox.where((o) => !replaced(o)), p];
+    try {
+      await _saveOutbox();
+    } catch (_) {
+      // Only this one: another may have been added meanwhile. The phone may
+      // have it all the same, so what stands now is saved once more.
+      if (outbox.contains(p)) {
+        outbox = [...outbox.where((o) => o != p), ...old];
+        await _saveOutbox().catchError((Object _) {});
+      }
+      rethrow;
+    }
+    _changed();
+    _late?.cancel();
+    if (!_disposed) _late = Timer(_soon, _changed);
+    unawaited(sync(p.machine));
+  }
+
+  /// Takes something that hasn't arrived out of the outbox.
+  Future<void> discard(Pending p) async {
+    _mustBeLoaded();
+    outbox = [...outbox.where((o) => o.id != p.id)];
+    _changed();
+    await _saveOutbox();
+  }
+
+  String _draftKey(Entry e, String question) => '${e.machine.id}/${e.project.key}/$question';
+  Draft? draft(Entry e, String question) => _drafts[_draftKey(e, question)];
+
+  void setDraft(Entry e, String question, Reply? reply, String text) {
+    final key = _draftKey(e, question), old = _drafts[key];
+    if ((old?.note ?? '') == text && (text.isEmpty || old?.reply == reply)) return;
+    text.isEmpty ? _drafts.remove(key) : _drafts[key] = Draft(reply, text);
+    _draftTimer?.cancel();
+    _draftTimer = Timer(const Duration(milliseconds: 500), saveDrafts);
+  }
+
+  Future<void> saveDrafts() async {
+    _draftTimer?.cancel();
+    if (!loaded) return;
+    try {
+      await Store.saveDrafts(_drafts);
+    } catch (e) {
+      // Nothing is lost yet: the words are still on the screen.
+      debugPrint('Could not save the drafts: $e');
+    }
+  }
+
+  Future<void> saveMachine(Machine m) async {
+    _mustBeLoaded();
+    final known = machines.any((o) => o.id == m.id);
+    final next = [for (final o in machines) o.id == m.id ? m : o, if (!known) m];
+    await Store.saveMachines(next);
+    machines = next;
+    _links[m.id]?.link.close(); // to its old address
+    // It may be another computer now, which doesn't have these.
+    final sent = outbox.where((p) => p.machine == m.id && p.state == PendingState.sent).toList();
+    for (final p in sent) {
+      p.state = PendingState.waiting;
+    }
+    if (sent.isNotEmpty) await _saveOutbox();
+    state(m.id).error = null;
+    _changed();
+    unawaited(sync(m.id));
+  }
+
+  Future<void> removeMachine(Machine m) async {
+    _mustBeLoaded();
+    final next = [...machines.where((o) => o.id != m.id)];
+    await Store.saveMachines(next);
+    machines = next;
+    _links[m.id]?.link.close();
+    outbox = [...outbox.where((p) => p.machine != m.id)];
+    _drafts.removeWhere((k, _) => k.startsWith('${m.id}/'));
+    _states.remove(m.id);
+    _changed();
+    await _saveOutbox();
+    await saveDrafts();
+    await Store.saveOverview(m.id, null);
+  }
+
+  // -------------------------------------------------------------- syncing
+
+  Future<void> syncAll() => Future.wait([for (final m in machines) sync(m.id)]);
+
+  /// Starts over what has been under way for longer than [age]: after the
+  /// phone changed networks, its connection may hang until it times out.
+  Future<void> syncAfresh([Duration age = Duration.zero]) {
+    for (final e in _links.entries.toList()) {
+      if (clock.now().difference(e.value.since) < age) continue;
+      _again.add(e.key);
+      e.value.link.close();
+    }
+    return syncAll();
+  }
+
+  /// Sends what waits for a machine and fetches its questions. One at a
+  /// time for each: asked for meanwhile, it runs once more.
+  Future<void> sync(String id) {
+    final running = _running[id];
+    if (running != null) {
+      _again.add(id);
+      return running;
+    }
+    // In braces: a future returned here (its own) would be waited for.
+    return _running[id] = _syncAll(id).whenComplete(() {
+      _running.remove(id);
+    });
+  }
+
+  Future<void> _syncAll(String id) async {
+    do {
+      _again.remove(id);
+      await _sync(id);
+    } while (_again.contains(id) && !_disposed);
+  }
+
+  Future<void> _sync(String id) async {
+    final m = machines.where((m) => m.id == id).firstOrNull;
+    if (m == null || _disposed) return;
+    final s = state(id)..busy = true;
+    _changed();
+    final link = _link(m);
+    _links[id] = (link: link, since: clock.now());
+    try {
+      for (final p in outbox.where((p) => p.machine == id && p.state == PendingState.waiting).toList()) {
+        if (!outbox.contains(p)) continue; // replaced or discarded meanwhile
+        final reply = await link.request(p.request);
+        if (!machines.contains(m)) return; // removed or edited meanwhile
+        switch (reply['result']) {
+          case 'stored':
+            p
+              ..state = PendingState.sent
+              ..reason = null;
+          case 'changed':
+            p
+              ..state = PendingState.changed
+              ..reason = null;
+          case 'closed':
+            p
+              ..state = PendingState.closed
+              ..reason = null;
+          default:
+            p.reason = '${reply['error'] ?? 'The machine gave no proper answer.'}';
+        }
+        await _saveOutbox();
+        _changed();
+      }
+      final sent = outbox.where((p) => p.machine == id && p.state == PendingState.sent).toSet();
+      final reply = await link.request({'op': 'list'});
+      if (reply['projects'] is! List) throw LinkError('${reply['error'] ?? '${m.title} gave no proper answer.'}');
+      if (!machines.contains(m)) return; // removed or edited meanwhile
+      s
+        ..overview = Overview(reply)
+        ..at = DateTime.now()
+        ..error = null;
+      // First this: without it, what was sent would seem to be gone, should
+      // the app be closed now.
+      await Store.saveOverview(id, {'at': s.at!.toIso8601String(), 'overview': reply});
+      if (!machines.contains(m)) return; // the new address doesn't have them
+      if (sent.isNotEmpty) {
+        // The overview shows these now.
+        outbox = [...outbox.where((p) => !sent.contains(p))];
+        await _saveOutbox();
+        _lookAgain(id);
+      }
+    } on Stopped {
+      // It starts over at once.
+    } on LinkError catch (e) {
+      s.error = e;
+    } catch (e) {
+      s.error = LinkError('Could not save on this phone: $e');
+    } finally {
+      link.close();
+      _links.remove(id);
+      s.busy = false;
+      _changed();
+    }
+  }
+
+  /// Shortly after something was sent: has Claude read it?
+  void _lookAgain(String id) {
+    _looks.remove(id)?.forEach((t) => t.cancel());
+    if (_disposed) return;
+    _looks[id] = [for (final s in const [5, 20]) Timer(Duration(seconds: s), () => sync(id))];
+  }
+
+  /// A connection to ask a machine more: browsing its folders, its prompts.
+  Link open(Machine m) => _link(m);
+}
