@@ -28,18 +28,25 @@ class MachineSetupScreen extends StatefulWidget {
 class _MachineSetupScreenState extends State<MachineSetupScreen> {
   String? _line;
 
+  bool _said = false;
+
+  // Again whenever something changed: a key that couldn't be read may be
+  // readable now, or have been erased here for a new one.
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    DecisionsScope.of(context);
     _load();
   }
 
   Future<void> _load() async {
     try {
       final line = setupLine(publicLineFromPem(await Store.key()));
-      if (mounted) setState(() => _line = line);
+      if (mounted && line != _line) setState(() => _line = line);
     } catch (e) {
-      if (mounted) snack(context, 'Could not make a key: $e');
+      if (!mounted || _said) return;
+      _said = true;
+      snack(context, 'Could not make a key: $e');
     }
   }
 

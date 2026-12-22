@@ -1,4 +1,4 @@
-import json, os, re, shutil, signal, stat, subprocess, sys, tempfile, time, unittest
+import json, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELPER = os.path.join(HERE, "pocket_decisions.py")
@@ -169,7 +169,10 @@ class Helper(unittest.TestCase):
         waits = [h for e in json.loads(once)["hooks"].values() for g in e for h in g["hooks"] if h["command"].endswith("hook wait")]
         self.assertEqual([(h["async"], h["timeout"] > 86400) for h in waits], [(True, True)] * 2)
         self.assertIn("hook wait", once)
-        self.assertIn("needs no change", self.run_("install", "--yes")[1])
+        said = self.run_("install", "--yes")[1]; self.assertIn("needs no change", said); self.assertIn("up to date now", said)
+        self.assertNotIn("another version", self.run_("install")[1])
+        mine = self.home + "/.pocket-decisions/bin/pocket-decisions"; self.write(self.read(mine) + "# older\n", mine); self.assertIn("another version", self.run_("install")[1])
+        self.run_("install", "--yes"); self.assertNotIn("# older", self.read(mine))
         self.assertEqual(self.read(settings), once)
         bin = self.home + "/.pocket-decisions/bin/"
         def ran(name, *args):
@@ -516,6 +519,56 @@ class Projects(Helper):
         os.makedirs(self.home + "/far/s"); os.mkdir(self.home + "/far/x"); os.symlink("../far/s", many + "/s"); os.symlink("s/../x", many + "/y")
         path = {f["name"]: f for f in self.app(op="browse", path=many)["folders"]}["y"]["path"]; self.assertEqual(os.path.realpath(path), self.home + "/far/x")
 
+    def noted(self, folder, start=None, **more):
+        """A session that Claude Code notes, but of which no hook told."""
+        p = subprocess.Popen(["sleep", "60"]); self.addCleanup(lambda: (p.kill(), p.wait())); os.makedirs(self.home + "/.claude/sessions", exist_ok=True)
+        with open("/proc/%d/stat" % p.pid) as f: real = f.read().rsplit(")", 1)[1].split()[19]
+        self.write(json.dumps(dict({"pid": p.pid, "cwd": folder, "kind": "interactive", "procStart": start or real}, **more)), self.home + "/.claude/sessions/%d.json" % p.pid)
+        return p.pid, real
+
+    def test_one_that_was_open_before_the_helper(self):
+        self.hook("end"); self.app(op="ask", project=self.listed()["key"], id="ask001", kind="update", at="")
+        self.assertFalse(self.listed()["silent"]); self.assertIn("no session is running", self.listed()["trouble"])
+        os.mkdir(self.project + "/sub"); pid, start = self.noted(self.project + "/sub")
+        self.assertTrue(self.listed()["silent"]); self.assertIn("type any message", self.listed()["trouble"]); self.assertEqual(self.app(op="list")["elsewhere"], [])
+        # Once a hook told of it, it is as any other.
+        path = self.home + "/.pocket-decisions/sessions/s1.json"
+        self.write(json.dumps(dict(json.loads(self.read(path)), pid=pid, pid_start=start, state="idle")), path)
+        self.assertFalse(self.listed()["silent"]); self.assertTrue(self.listed()["session"]["running"]); self.assertNotIn("type any message", self.listed()["trouble"] or "")
+
+    def test_one_that_a_program_runs_is_not_waited_for(self):
+        # No hook will ever tell of it: there is nobody to type in it.
+        self.hook("end"); os.mkdir(self.home + "/tools")
+        for folder in (self.project, self.home + "/tools"): self.noted(folder, entrypoint="sdk-cli")
+        self.assertFalse(self.listed()["silent"]); self.assertEqual(self.app(op="list")["elsewhere"], [])
+        self.noted(self.project, entrypoint="cli"); self.assertTrue(self.listed()["silent"])
+
+    def test_one_that_is_heard_of_beside_a_silent_one(self):
+        with open("/proc/self/stat") as f: start = f.read().rsplit(")", 1)[1].split()[19]
+        path = self.home + "/.pocket-decisions/sessions/s1.json"; self.write(json.dumps(dict(json.loads(self.read(path)), pid=os.getpid(), pid_start=start)), path)
+        self.noted(self.project); self.assertFalse(self.listed()["silent"])
+
+    def test_where_claude_runs_outside_the_projects(self):
+        self.hook("end")
+        for d in ("study", "paper", "zeta"): os.mkdir(self.home + "/" + d)
+        os.symlink("study", self.home + "/link"); self.noted(self.home + "/link"); self.noted(self.home + "/study")
+        # Not one of another machine, or that has ended; nor what is no session in a terminal, or no project.
+        self.noted(self.home + "/paper", start="1"); self.noted(self.home + "/paper", kind="bg"); self.noted(self.home + "/paper", parkedJobId="a1")
+        self.noted(self.home); self.noted(self.home + "/none"); self.noted("paper"); self.noted(None); self.write("{", self.home + "/.claude/sessions/1.json"); self.write("[]", self.home + "/.claude/sessions/2.json")
+        self.assertEqual(self.app(op="list")["elsewhere"], [self.home + "/study"]); self.assertFalse(self.listed()["silent"])
+        self.assertEqual([f["name"] for f in self.app(op="browse")["folders"] if f["session"]], ["link", "study"])
+        # One that is heard of, in a folder that isn't chosen.
+        self.hook("start", session="s2", env={"CLAUDE_PROJECT_DIR": self.home + "/zeta"}); pid, start = self.noted(self.project)
+        path = self.home + "/.pocket-decisions/sessions/s2.json"; self.write(json.dumps(dict(json.loads(self.read(path)), pid=pid, pid_start=start)), path)
+        self.assertEqual(self.app(op="list")["elsewhere"], [self.home + "/study", self.home + "/zeta"])
+        self.run_("add", self.home + "/study"); found = self.app(op="list"); self.assertEqual(found["elsewhere"], [self.home + "/zeta"])
+        self.assertEqual([p["silent"] for p in found["projects"]], [False, True])
+
+    def test_one_that_is_heard_of_is_where_the_hook_said(self):
+        self.hook("end"); os.mkdir(self.home + "/tools"); pid, start = self.noted(self.home + "/tools"); path = self.home + "/.pocket-decisions/sessions/s1.json"
+        self.assertEqual(self.app(op="list")["elsewhere"], [self.home + "/tools"])
+        self.write(json.dumps(dict(json.loads(self.read(path)), pid=pid, pid_start=start, state="idle")), path); self.assertEqual(self.app(op="list")["elsewhere"], [])
+
     def test_an_older_layout_is_left_as_it_is(self):
         self.write("# Questions\n\n1. Which?\n"); text = json.dumps(self.hook("start", session="n", source="startup")); self.assertIn("Leave it as it is", text)
         self.app(op="ask", project=self.listed()["key"], id="ask001", kind="convert", at="")
@@ -586,10 +639,13 @@ class Sessions(Helper):
     def alive(self, name):
         with open("/proc/self/stat") as f: self.change(name, pid=os.getpid(), pid_start=f.read().rsplit(")", 1)[1].split()[19])
 
-    def background(self, session, **data):
-        """A hook of a session of the agent view."""
-        path = self.home + "/claude-bg"
-        self.write('#!/bin/sh\n"%s" "%s" hook start\ntrue\n' % (sys.executable, HELPER), path); os.chmod(path, 0o700)
+    def session(self, name): return json.loads(self.read(self.home + "/.pocket-decisions/sessions/%s.json" % name))
+
+    def background(self, session, note=None, **data):
+        """A hook of a session of the agent view, and Claude Code's own note of it."""
+        path = self.home + "/claude-bg"; os.makedirs(self.home + "/.claude/sessions", exist_ok=True)
+        noting = "" if note is None else "echo '%s' > \"$HOME/.claude/sessions/$$.json\"\n" % json.dumps(note)
+        self.write('#!/bin/sh\n%s"%s" "%s" hook start\ntrue\n' % (noting, sys.executable, HELPER), path); os.chmod(path, 0o700)
         subprocess.run([path, "--bg-pty-host"], input=json.dumps(dict(data, session_id=session, cwd=self.project, hook_event_name="SessionStart")).encode(),
                        env=self.env, stdout=subprocess.DEVNULL)
 
@@ -654,10 +710,154 @@ class Sessions(Helper):
         # Without a file, nobody asked anything.
         self.hook("start", session="s3", source="startup"); self.other("s3"); self.hook("end"); os.unlink(self.file); self.hook("prompt", session="s3"); self.assertTrue(self.owns("s3"))
 
+    def test_a_branch_of_the_second_one_does_not_inherit_them_either(self):
+        self.alive("s1"); self.other("s1"); path = self.home + "/claude"
+        # The same process goes on as another session.
+        self.write('#!/bin/sh\nfor i in 1 2 3; do "%s" "%s" hook $1 < "$HOME/in$i"; echo; shift; done\n' % (sys.executable, HELPER), path); os.chmod(path, 0o700)
+        def put(i, name, event="SessionStart", **more): self.write(json.dumps(dict(more, session_id=name, cwd=self.project, hook_event_name=event)), self.home + "/in%d" % i)
+        put(1, "s2", source="startup"); put(2, "s1", "SessionEnd"); put(3, "s2b", source="fork")
+        out = subprocess.run([path, "start", "end", "start"], env=self.env, stdout=subprocess.PIPE).stdout.decode()
+        self.assertEqual(out.count("leave that file to it"), 2); self.assertTrue(self.owns("s1"))
+        # One of the session that has them does.
+        put(1, "s3", source="startup"); put(2, "s3", "UserPromptSubmit", prompt="hello"); put(3, "s3b", source="fork")
+        out = subprocess.run([path, "start", "prompt", "start"], env=self.env, stdout=subprocess.PIPE).stdout.decode()
+        self.assertNotIn("leave that file to it", out); self.assertTrue(self.owns("s3b"))
+
+    def test_a_branch_is_of_the_session_just_before(self):
+        # Known since long, resumed in a Claude that did something else before.
+        self.hook("start", session="s2", source="startup"); self.alive("s1"); self.other("s1"); self.project_info(self.listed()["key"], owner="s1")
+        data = lambda name, event="SessionStart", **more: json.dumps(dict(more, session_id=name, cwd=self.project, hook_event_name=event)); path = self.home + "/claude"
+        for i, text in enumerate((data("e1", source="startup"), data("s2", source="resume"), data("s1", "SessionEnd"), data("b", source="fork"))): self.write(text, self.home + "/in%d" % i)
+        run = '"%s" "%s" hook ' % (sys.executable, HELPER); told = 'sed -i \'s/"introduced": "other"/"introduced": false/\' "$HOME/.pocket-decisions/sessions/e1.json"\n'
+        self.write("#!/bin/sh\nsleep 1.1\n" + run + 'start < "$HOME/in0"\n' + run + 'end < "$HOME/in0"\n' + told + "sleep 1.1\n" + run + 'start < "$HOME/in1"\n' + run + 'end < "$HOME/in2"\n' + run + 'start < "$HOME/in3"\n', path)
+        os.chmod(path, 0o700); subprocess.run([path], env=self.env, stdout=subprocess.DEVNULL); self.assertTrue(self.owns("s1"))
+
+    def test_another_in_the_background_does_not_take_them(self):
+        self.alive("s1"); self.note(); self.other("s1"); path = self.home + "/claude-bg"
+        self.write('#!/bin/sh\n"%s" "%s" hook prompt\ntrue\n' % (sys.executable, HELPER), path); os.chmod(path, 0o700)
+        # Started with work of its own, it is first heard of at its prompt.
+        def busy(): return subprocess.run([path, "--bg-pty-host"], input=json.dumps({"session_id": "bg", "cwd": self.project, "prompt": "go on", "hook_event_name": "UserPromptSubmit"}).encode(), env=self.env, stdout=subprocess.PIPE).stdout.decode()
+        self.assertIn("leave that file to it", busy()); self.change("s1", state="moved"); busy(); self.assertTrue(self.owns("s1"))
+        # The one that goes on with the conversation does.
+        self.background("fork", source="fork"); self.assertTrue(self.owns("fork"))
+
+    def test_who_goes_on_is_as_claude_code_notes_it(self):
+        """Two went to the agent view: each background session goes on with one."""
+        self.alive("s1"); self.other("s1"); pid = lambda name: json.loads(self.read(self.home + "/.pocket-decisions/sessions/%s.json" % name))["pid"]
+        def note(name, **said): self.write(json.dumps(said), self.home + "/.claude/sessions/%d.json" % pid(name))
+        self.background("b2", source="fork"); self.other("b2"); note("b2", jobId="b2"); self.assertTrue(self.owns("s1"))
+        # The first one leaves; what is heard of before its own is of the second.
+        note("s1", parkedJobId="b1"); self.hook("prompt", session="b2"); self.hook("stop", session="b2"); self.assertTrue(self.owns("s1"))
+        self.background("b1", source="startup"); self.assertTrue(self.owns("s1"))  # one without a conversation is silent at its start
+        path = self.home + "/.pocket-decisions/sessions/b1.json"; self.write(json.dumps(dict(json.loads(self.read(path[:-7] + "b2.json")), id="b1", forked=False, introduced="other")), path)
+        self.other("b1"); note("b1", jobId="b1"); self.hook("prompt", session="b1"); self.assertTrue(self.owns("b1"))
+
+    def test_one_without_a_conversation_goes_to_the_agent_view(self):
+        self.alive("s1"); self.other("s1"); self.change("s1", state="moved"); self.assertTrue(self.owns("s1")); path = self.home + "/claude-bg"
+        # Its background session is first heard of at its prompt.
+        self.write('#!/bin/sh\n"%s" "%s" hook prompt\ntrue\n' % (sys.executable, HELPER), path); os.chmod(path, 0o700)
+        subprocess.run([path, "--bg-pty-host"], input=json.dumps({"session_id": "bg", "cwd": self.project, "prompt": "go on", "hook_event_name": "UserPromptSubmit"}).encode(), env=self.env, stdout=subprocess.DEVNULL)
+        self.assertTrue(self.owns("bg"))
+
+    def test_a_branch_in_a_terminal_is_not_the_one_that_goes_on(self):
+        self.alive("s1"); self.other("s1"); self.hook("start", session="s2", source="fork"); self.other("s2"); self.change("s2", introduced="other", forked=True)
+        self.change("s1", state="moved"); self.hook("prompt", session="s2"); self.hook("stop", session="s2"); self.assertTrue(self.owns("s1"))
+
+    def test_the_second_one_goes_to_the_agent_view_after_the_first_was_closed(self):
+        """What goes on in the background has the work of the second one."""
+        self.hook("end")
+        for i, (new, old) in enumerate((({}, {}), ({"jobId": "j"}, {"parkedJobId": "j"}), ({"jobId": "j"}, None), (None, None))):
+            with self.subTest(i):
+                first, second, went = "a%d" % i, "b%d" % i, "c%d" % i
+                self.hook("start", session=first, source="startup"); self.alive(first); self.assertTrue(self.owns(first))
+                self.hook("start", session=second, source="startup"); self.other(second); pid = self.session(second)["pid"]; path = self.home + "/.claude/sessions/%d.json" % pid
+                os.remove(path) if old is None else self.write(json.dumps(old), path)
+                self.hook("end", session=first); self.background(went, new, source="fork"); self.assertEqual(self.session(went)["introduced"], "other")
+                self.assertTrue(self.owns(first)); self.other(went); self.hook("prompt", session=went); self.hook("stop", session=went); self.assertTrue(self.owns(first))
+                # The first one is resumed: they are still its own.
+                self.hook("start", session=first, source="resume"); self.assertTrue(self.owns(first)); self.change(first, pid=1, state="ended")
+                for name in (second, went): self.change(name, state="ended")
+
+    def test_a_note_that_comes_a_moment_late(self):
+        self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); note = self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"]
+        self.write("{}", note); self.hook("end", session="s1"); self.hook("end")
+        late = threading.Timer(.7, self.write, (json.dumps({"parkedJobId": "j"}), note)); late.start()
+        self.background("b", {"jobId": "j"}, source="fork"); late.join(); self.assertEqual(self.session("b")["introduced"], "other"); self.assertTrue(self.owns("s1"))
+
+    def test_one_sent_to_the_background_by_its_command(self):
+        """/background: Claude Code first ends the one in the terminal."""
+        self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.write("{}", self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
+        self.hook("start", session="a0", source="startup"); self.other("a0"); self.change("a0", introduced=False); self.write("{}", self.home + "/.claude/sessions/%d.json" % self.session("a0")["pid"])
+        topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic); self.hook("edit", session="s2", tool_input={"file_path": topic}); self.other("s2")
+        self.hook("end", session="s1"); self.background("b", {"jobId": "j"}, source="fork"); self.assertTrue(self.owns("b")); self.assertEqual(self.session("b")["introduced"], self.file)
+        # Not one that was closed a while ago; nor does it get what the other one has.
+        self.change("b", state="ended", since="2026-01-01T00:00:00Z"); self.change("s1", since="2026-01-01T00:00:00Z")
+        self.background("c", {"jobId": "k"}, source="fork"); self.assertEqual(self.session("c")["introduced"], "other"); self.assertNotIn("file", self.session("c"))
+        self.change("a0", state="ended", since="2026-01-01T00:00:00Z"); self.background("d", {"jobId": "l"}, source="fork"); self.assertNotIn("file", self.session("d"))
+
+    def test_a_fork_just_after_another_was_closed(self):
+        """/fork: the one it is a copy of goes on in the terminal, so its note says nothing. Claude Code's job does."""
+        self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.write("{}", self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
+        os.makedirs(self.home + "/.claude/jobs/j"); self.write(json.dumps({"forkParentSessionId": "s2"}), self.home + "/.claude/jobs/j/state.json"); self.hook("end", session="s1")
+        self.background("b", {"jobId": "j"}, source="fork"); self.assertEqual(self.session("b")["introduced"], "other"); self.assertTrue(self.owns("s1"))
+
+    def test_of_two_in_the_agent_view_the_right_one_is_the_origin(self):
+        self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.other("s1")
+        for name in ("s1", "s2"): self.write(json.dumps({"parkedJobId": "of-" + name}), self.home + "/.claude/sessions/%d.json" % self.session(name)["pid"])
+        self.background("b2", {"jobId": "of-s2"}, source="fork"); self.assertTrue(self.owns("s1")); self.assertEqual(self.session("b2")["introduced"], "other")
+        self.background("b1", {"jobId": "of-s1"}, source="fork"); self.assertTrue(self.owns("b1")); self.assertEqual(self.session("b1")["introduced"], self.file)
+        self.write(json.dumps({"parkedJobId": "x"}), self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
+        self.change("b1", state="ended", since="2026-01-01T00:00:00Z"); self.change("b2", state="ended"); self.background("b3", {"jobId": "of-s1"}, source="fork"); self.assertTrue(self.owns("b3"))
+
+    def test_an_older_one_without_notes(self):
+        # Any of them may have gone: one that has nothing to do with the questions is the safer guess.
+        self.alive("s1")
+        for name in ("s0", "s2", "s3"):
+            self.hook("start", session=name, source="startup"); self.other(name); os.remove(self.home + "/.claude/sessions/%d.json" % self.session(name)["pid"])
+        for name in ("s0", "s3"): self.change(name, introduced=False)
+        self.hook("end"); self.background("b", source="fork"); self.assertEqual(self.session("b")["introduced"], "other"); self.assertTrue(self.owns("s1"))
+
+    def test_one_with_a_file_of_its_own_keeps_it_in_the_background(self):
+        self.alive("s1"); topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic)
+        for name in ("s2", "s3"): self.hook("start", session=name, source="startup"); self.other(name)
+        self.hook("edit", session="s2", tool_input={"file_path": topic}); self.other("s2"); self.hook("end")
+        owner = lambda: next(json.loads(self.read(i))["owner"] for i in (self.home + "/.pocket-decisions/projects/%s/info.json" % p["key"] for p in self.app(op="list")["projects"] if p["file"] == topic))
+        self.assertEqual(owner(), "s2")
+        self.change("s3", introduced=False)
+        # Not known which of them it was: then it doesn't get that file.
+        self.background("b0", {}, source="fork"); self.assertNotIn("file", self.session("b0")); self.assertEqual(owner(), "s2"); self.change("b0", state="ended")
+        self.write(json.dumps({"parkedJobId": "j3"}), self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
+        self.background("b3", {"jobId": "j3"}, source="fork"); self.assertEqual(owner(), "b3"); self.assertEqual(self.session("b3")["introduced"], topic)
+
+    def test_one_with_a_file_of_its_own_and_no_notes(self):
+        self.hook("start", session="s2", source="startup"); topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic)
+        self.hook("edit", session="s2", tool_input={"file_path": topic}); self.other("s2"); self.hook("end"); os.remove(self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
+        self.background("b", source="fork"); self.assertEqual(self.session("b")["introduced"], topic)
+
+    def test_a_session_that_did_not_leave_keeps_its_questions(self):
+        # It was used again, but its note says nothing of the agent view.
+        self.alive("s1"); self.other("s1"); self.change("s1", state="moved"); self.background("b", {"jobId": "other"}, source="fork"); self.assertTrue(self.owns("s1"))
+
+    def test_a_project_that_was_removed_and_chosen_again(self):
+        self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.assertEqual(self.session("s2")["introduced"], "other")
+        self.app(op="remove", path=self.project); self.hook("start", session="s2", source="resume"); self.hook("end")
+        self.app(op="add", path=self.project); self.assertIn("QUESTION_TO_AUTHOR.md", json.dumps(self.hook("prompt", session="s2"))); self.assertTrue(self.owns("s2"))
+
+    def test_what_a_session_was_told_stands_until_it_is_told_again(self):
+        self.alive("s1"); self.other("s1"); self.hook("start", session="s2", source="startup"); self.hook("end"); seen = []
+        # As the watcher would find it, just before the start hook goes on.
+        code = "import sys; sys.argv = ['x']; sys.path.insert(0, %r); import pocket_decisions as p, json; f = p.own_project\n" % HERE
+        code += "p.own_project = lambda *a, **k: (sys.stderr.write(str(p.load(p.session_path('s2'))['introduced'])), f(*a, **k))[1]\np.on_start(%r)" % {"session_id": "s2", "cwd": self.project, "source": "compact", "hook_event_name": "SessionStart"}
+        seen = subprocess.run([sys.executable, "-c", code], env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE).stderr.decode()
+        self.assertEqual(seen, "other"); self.assertTrue(self.owns("s1"))
+
     def test_one_that_took_up_another_file(self):
         self.hook("start"); self.other("s1"); topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic); self.hook("edit", tool_input={"file_path": topic})
         self.app(**self.answer()); main = lambda: next(p for p in self.app(op="list")["projects"] if p["file"] == self.file)
         self.assertIn("no session is running", main()["trouble"])
+        # One with work of its own doesn't have them.
+        self.hook("start", session="s0"); self.other("s0"); self.change("s0", introduced="other"); self.project_info(main()["key"], owner="s1")
+        self.assertIn("the session that asked looks after another file now", main()["trouble"]); self.hook("end", session="s0")
         self.assertIn("go in " + self.file, json.dumps(self.hook("start", session="s2", source="startup"))); self.other("s2")
         self.assertEqual(json.loads(self.read(self.home + "/.pocket-decisions/projects/%s/info.json" % main()["key"]))["owner"], "s2"); self.assertNotIn("no session", main()["trouble"] or "")
 
@@ -680,6 +880,9 @@ class Sessions(Helper):
             for p, name in zip(ps, names): p.stdin.write(json.dumps({"session_id": name, "cwd": self.project, "hook_event_name": "SessionStart"}).encode()); p.stdin.close()
             said = [p.stdout.read().decode() for p in ps]; [(p.wait(), p.stdout.close()) for p in ps]
             self.assertEqual(sorted(topic in t for t in said), [False] + [True] * 5)
+
+    def project_info(self, key, **more):
+        path = self.home + "/.pocket-decisions/projects/%s/info.json" % key; self.write(json.dumps(dict(json.loads(self.read(path)), **more)), path)
 
     def test_a_file_of_its_own_after_clear(self):
         topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic); self.alive("s1")

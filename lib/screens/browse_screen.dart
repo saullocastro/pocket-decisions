@@ -24,7 +24,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
   FolderList? _list;
   LinkError? _error;
   bool _busy = true;
-  String? _path;
+  String? _path, _first;
 
   @override
   void initState() {
@@ -60,6 +60,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
       if (reply != null) {
         _list = FolderList(reply);
         _path = _list!.path;
+        _first ??= _path;
       } else {
         _path = path ?? _path;
       }
@@ -82,6 +83,14 @@ class _BrowseScreenState extends State<BrowseScreen> {
   Widget build(BuildContext context) {
     final list = _list;
     final root = list?.parent == null;
+    final decisions = DecisionsScope.of(context), machine = widget.machine.id;
+    // Where Claude runs outside the projects: most likely what is looked for.
+    final running = list?.path == _first ? decisions.state(machine).overview?.elsewhere ?? const <String>[] : const <String>[];
+    Widget rename(String folder) => IconButton(
+          tooltip: 'Rename',
+          icon: const Icon(Icons.edit_outlined),
+          onPressed: () => renameProject(context, machine, folder, decisions.usualName(machine, folder)),
+        );
     return PopScope(
       canPop: list == null,
       onPopInvokedWithResult: (done, _) {
@@ -122,30 +131,54 @@ class _BrowseScreenState extends State<BrowseScreen> {
                       onPressed: _busy || root ? null : () => _go(list.parent),
                     ),
                     title: Text(list.path, maxLines: 2, overflow: TextOverflow.ellipsis),
+                    subtitle: switch (decisions.ownName(machine, list.path)) { final n? when list.chosen => Text(n, maxLines: 1, overflow: TextOverflow.ellipsis), _ => null },
                     trailing: list.chosen
-                        ? OutlinedButton(onPressed: _busy ? null : () => _choose(list.path, false), child: const Text('Remove'))
+                        ? Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              rename(list.path),
+                              OutlinedButton(onPressed: _busy ? null : () => _choose(list.path, false), child: const Text('Remove')),
+                            ],
+                          )
                         : FilledButton(onPressed: _busy ? null : () => _choose(list.path, true), child: const Text('Add this')),
                   ),
                   const Divider(height: 1),
                   Expanded(
-                    child: list.folders.isEmpty
+                    child: list.folders.isEmpty && running.isEmpty
                         ? const Center(child: Text('No folders in here.'))
                         : ListView(
                             children: [
+                              if (running.isNotEmpty) ...[
+                                const ListTile(title: Text('Claude runs in'), dense: true),
+                                for (final f in running)
+                                  ListTile(
+                                    leading: const Icon(Icons.terminal),
+                                    title: Text(f),
+                                    trailing: FilledButton.tonal(onPressed: _busy ? null : () => _choose(f, true), child: const Text('Add')),
+                                  ),
+                                const Divider(),
+                              ],
                               for (final f in list.folders)
                                 ListTile(
                                   leading: Icon(f.project || f.questions ? Icons.folder_special_outlined : Icons.folder_outlined),
                                   title: Text(f.name),
-                                  subtitle: f.session || f.questions
+                                  subtitle: f.session || f.questions || (f.chosen && decisions.ownName(machine, f.path) != null)
                                       ? Text([
+                                          if (f.chosen) ?decisions.ownName(machine, f.path),
                                           if (f.session) 'Claude runs here',
                                           if (f.questions) 'has a questions file',
                                         ].join(' · '))
                                       : null,
-                                  trailing: Checkbox(
-                                    value: f.chosen,
-                                    semanticLabel: '${f.name} is a project',
-                                    onChanged: _busy ? null : (v) => _choose(f.path, v ?? false),
+                                  trailing: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      if (f.chosen) rename(f.path),
+                                      Checkbox(
+                                        value: f.chosen,
+                                        semanticLabel: '${f.name} is a project',
+                                        onChanged: _busy ? null : (v) => _choose(f.path, v ?? false),
+                                      ),
+                                    ],
                                   ),
                                   onTap: _busy ? null : () => _go(f.path),
                                 ),

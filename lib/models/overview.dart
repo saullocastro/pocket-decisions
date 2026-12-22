@@ -140,6 +140,7 @@ class Project {
         status = FileStatus.of(j['status']),
         prompt = _maybe(j['prompt']),
         trouble = _maybe(j['trouble']),
+        silent = j['silent'] == true,
         problems = _texts(j['problems']),
         asks = [for (final a in _maps(j['asks'])) (id: _text(a['id']), kind: _text(a['kind']), typed: a['typed'] == true)],
         session = _mapOrNull(j['session']) == null ? null : SessionPlace(_map(j['session'])),
@@ -156,6 +157,10 @@ class Project {
 
   /// Why an answer or a prompt still waits on the machine.
   final String? trouble;
+
+  /// Claude runs here, but the helper hasn't heard from it: it was open
+  /// before the helper was there.
+  final bool silent;
   final List<String> problems;
 
   /// Prompts Claude hasn't received yet.
@@ -168,11 +173,15 @@ class Project {
 class Overview {
   Overview(this.json)
       : host = _text(json['host']),
-        projects = [for (final p in _maps(json['projects'])) Project(p)];
+        projects = [for (final p in _maps(json['projects'])) Project(p)],
+        elsewhere = _texts(json['elsewhere']);
 
   final Map<String, dynamic> json;
   final String host;
   final List<Project> projects;
+
+  /// Folders where Claude runs, but that are in none of the projects.
+  final List<String> elsewhere;
 }
 
 /// A folder on a machine, while choosing projects.

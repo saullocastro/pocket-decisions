@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.3 (2026-12-22)
+
+After installing it, run the two commands of step 1 of the setup again on each machine, to renew the helper there. Version 0.1.2 was not released; its fixes are in here.
+
+- **Your own names for projects**: *Rename* in a project's menu, or the pencil while choosing projects. They are kept on the phone.
+- **Sessions that were open before the helper was installed are found.** The project says that Claude runs there, and that any message typed in it makes it show up, instead of "no session running".
+- **Claude runs in another folder than the one you chose?** A project that has had no session yet says in which, with a button to add it. The page to choose projects lists these folders at the top.
+- Two Claude sessions in one folder: when the one that keeps the questions is closed, `/branch` or the agent view in the other no longer takes its questions, and with them your answers.
+- When the session that keeps the questions goes to Claude Code's agent view or, with `/background`, to the background, only the one that goes on with its conversation takes them over, as Claude Code itself notes it.
+- When answers wait because that session took up another questions file, the app says so, instead of that it isn't running.
+- After erasing a key that can't be read, the setup page shows the line with the new key at once.
+- Installing the helper over an older one says that it was renewed.
+
 ## 0.1.1 (2026-12-22)
 
 - **The licence is now BSD 3-Clause** instead of MIT. You may still use, change and share the app freely; new is that the authors' names may not be used to promote products made from it without permission. Version 0.1.0 stays under the MIT License.

@@ -25,6 +25,7 @@ class Store {
       ('machines_v1', machines),
       ('outbox_v1', outbox),
       ('drafts_v1', drafts),
+      ('names_v1', names),
       ('known_hosts_v1', knownHosts),
       ('key_v1', () => _storage.read(key: 'key_v1')),
     ]) {
@@ -72,6 +73,12 @@ class Store {
       };
   static Future<void> saveDrafts(Map<String, Draft> drafts) =>
       _save('drafts_v1', {for (final e in drafts.entries) e.key: e.value.toJson()});
+
+  /// The author's own names for projects, by machine and folder.
+  static Future<Map<String, Map<String, String>>> names() async => {
+        for (final e in (await _json('names_v1') as Map? ?? {}).entries) e.key as String: (e.value as Map).cast<String, String>(),
+      };
+  static Future<void> saveNames(Map<String, Map<String, String>> names) => _save('names_v1', names);
 
   static Future<String> knownHosts() async => await _storage.read(key: 'known_hosts_v1') ?? '';
   static Future<void> saveKnownHosts(String text) => _storage.write(key: 'known_hosts_v1', value: text);

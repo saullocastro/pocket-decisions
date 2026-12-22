@@ -40,6 +40,7 @@ Map<String, dynamic> archive() => question('Q12', 'Which sampling rate do we kee
 /// Stands in for a machine: what it is asked, and what it says.
 class FakeMachine implements Link {
   List<Map<String, dynamic>> projects = [];
+  List<String> elsewhere = [];
   final List<Map<String, dynamic>> asked = [];
   LinkError? error;
 
@@ -55,7 +56,7 @@ class FakeMachine implements Link {
     if (error != null) throw error!;
     if (reply?.call(request) case final r?) return r;
     return switch (request['op']) {
-      'list' => {'version': 1, 'host': 'node12', 'projects': projects},
+      'list' => {'version': 1, 'host': 'node12', 'projects': projects, 'elsewhere': elsewhere},
       'answer' || 'ask' || 'cancel' => {'version': 1, 'result': 'stored'},
       'add' || 'remove' => {'version': 1, 'result': 'chosen'},
       'prompts' => {
@@ -94,6 +95,8 @@ Future<Decisions> start(WidgetTester tester, FakeMachine fake, {List<Machine>? m
   tester.view.physicalSize = size * 2;
   tester.view.devicePixelRatio = 2;
   addTearDown(tester.view.reset);
+  FlutterSecureStorage.setMockInitialValues({});
+  await Store.eraseUnreadable(); // forgets the key of the test before
   FlutterSecureStorage.setMockInitialValues({...saved});
   await Store.saveMachines(machines ?? [lab]);
   LockGate.debugAsk ??= () async => true;

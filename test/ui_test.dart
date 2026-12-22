@@ -9,6 +9,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pocket_decisions/models/machine.dart';
 import 'package:pocket_decisions/models/overview.dart';
 import 'package:pocket_decisions/models/pending.dart';
+import 'package:pocket_decisions/services/decisions.dart';
+import 'package:pocket_decisions/services/keys.dart';
 import 'package:pocket_decisions/services/link.dart';
 import 'package:pocket_decisions/services/store.dart';
 import 'package:pocket_decisions/version.dart';
@@ -285,6 +287,46 @@ void main() {
     }
   });
 
+  testWidgets('the setup shows the new key once the old one is erased', (t) async {
+    fake.error = KeyRefused(lab);
+    final d = await start(t, fake);
+    final odd = _Odd.use();
+    var bad = true;
+    odd
+      ..onRead = (key, options) async {
+        if (bad && key == 'key_v1') throw PlatformException(code: 'bad');
+      }
+      ..onDelete = (key) async {
+        if (key == 'key_v1') bad = false;
+      };
+    await tap(t, find.text('Set up'));
+    expect(find.text('…'), findsOneWidget);
+    // It says so once, not at every change.
+    for (var i = 0; i < 8; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.textContaining('Could not make a key'), findsOneWidget);
+    ScaffoldMessenger.of(t.element(find.text('…'))).removeCurrentSnackBar();
+    await t.pumpAndSettle();
+    fake.error = KeyUnreadable('bad');
+    await d.sync(lab.id);
+    for (var i = 0; i < 8; i++) {
+      await t.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.textContaining('Could not make a key'), findsNothing);
+    await t.pumpAndSettle();
+    fake.error = KeyRefused(lab);
+    final list = find.byType(Scrollable).last;
+    await t.scrollUntilVisible(find.text('Erase it'), 200, scrollable: list);
+    await tap(t, find.text('Erase it'));
+    await tap(t, find.text('Erase'));
+    final line = find.text(setupLine(publicLineFromPem(await Store.key())), skipOffstage: false);
+    await t.scrollUntilVisible(line, -200, scrollable: list);
+    expect(find.text('…'), findsNothing);
+    expect(line, findsOneWidget);
+    await end(t, d);
+  });
+
   testWidgets('an answer sent while its machine is edited reaches the new one', (t) async {
     final d = await start(t, fake), e = d.projects.single;
     Future<void>? edited;
@@ -328,6 +370,9 @@ void main() {
     expect(find.text('Written by Claude (Anthropic). Conceptualisation and requirements by Saullo Castro.'), findsOneWidget);
     expect(find.textContaining('BSD 3-Clause'), findsOneWidget);
     expect(File('LICENSE').readAsStringSync(), startsWith('BSD 3-Clause'));
+    expect(File('CITATION.cff').readAsStringSync(), contains('\nlicense: BSD-3-Clause\n'));
+    double left(String text) => t.getTopLeft(find.textContaining(text)).dx;
+    expect(left('Written by Claude'), left('BSD 3-Clause'));
     await end(t, d);
   });
 
@@ -524,6 +569,122 @@ void main() {
     expect(find.text('Convert the file. Keep the meaning of every open question.'), findsOneWidget);
     await tap(t, find.text('Send'));
     expect(sent('ask').single, containsPair('kind', 'convert'));
+    await end(t, d);
+  });
+
+  testWidgets('a project has the name the author gives it', (t) async {
+    final d = await start(t, fake);
+    Future<void> rename(String name) async {
+      await t.enterText(find.byType(TextField), name);
+      await tap(t, find.text('Save'));
+    }
+
+    await tap(t, find.text('Bridge monitoring'));
+    await tap(t, find.byType(PopupMenuButton<VoidCallback>));
+    await tap(t, find.text('Rename'));
+    await rename(' My bridge ');
+    expect(find.widgetWithText(AppBar, 'My bridge'), findsOneWidget);
+    await tap(t, find.text(title));
+    expect(find.text('Q12 · My bridge'), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await tap(t, find.byTooltip('Where it runs'));
+    expect(find.text('My bridge'), findsNWidgets(2));
+    await end(t, d);
+    // It is kept, and the machine isn't asked for anything.
+    expect(fake.asked.map((r) => r['op']).toSet(), {'list'});
+    final again = Decisions(link: (_) => fake);
+    await again.load();
+    expect(again.nameOf(again.projects.single), 'My bridge');
+    await again.rename('m1', '/home/ada/bridge', ' ');
+    expect(again.nameOf(again.projects.single), 'Bridge monitoring');
+    // One that can't be kept isn't shown as if it were.
+    final odd = _Odd.use()..onWrite = _Odd.full;
+    await expectLater(again.rename('m1', '/home/ada/bridge', 'Lost'), throwsA(isA<PlatformException>()));
+    expect(again.nameOf(again.projects.single), 'Bridge monitoring');
+    odd.onWrite = null;
+    await again.rename('m1', '/home/ada/bridge', 'Other');
+    await again.removeMachine(lab);
+    expect(await Store.names(), isEmpty);
+    again.dispose();
+  });
+
+  testWidgets('a chosen folder can be named while choosing', (t) async {
+    final d = await start(t, fake);
+    await tap(t, find.byTooltip('Add a project'));
+    expect(find.byTooltip('Rename'), findsOneWidget);
+    await tap(t, find.byTooltip('Rename'));
+    expect(t.widget<TextField>(find.byType(TextField)).decoration!.hintText, 'Bridge monitoring');
+    await t.enterText(find.byType(TextField), 'My bridge');
+    await tap(t, find.text('Save'));
+    expect(find.textContaining('My bridge · Claude runs here'), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.text('My bridge: data'), findsNothing);
+    expect(find.text('My bridge'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('a long name leaves room for the folders', (t) async {
+    fake.reply = (r) => r['op'] == 'browse'
+        ? {
+            'version': 1, 'path': '/home/ada/bridge', 'parent': '/home/ada', 'chosen': true, 'more': 0, //
+            'folders': [
+              {'name': 'data', 'path': '/home/ada/bridge/data', 'chosen': false, 'session': false, 'questions': false, 'project': false},
+            ],
+          }
+        : null;
+    t.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    final d = await start(t, fake, size: const Size(360, 640));
+    await d.rename('m1', '/home/ada/bridge', 'The monitoring of the bridge over the river near the village');
+    await t.pumpAndSettle();
+    await tap(t, find.byTooltip('Add a project'));
+    expect(find.text('data').hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
+    await end(t, d);
+  });
+
+  testWidgets('says that Claude runs, but was not heard from', (t) async {
+    fake.projects = [project('bridge', 'Bridge monitoring', more: {'session': null, 'silent': true, 'trouble': 'the helper says it too'})];
+    fake.elsewhere = ['/home/ada/study'];
+    final d = await start(t, fake);
+    await tap(t, find.text('Bridge monitoring'));
+    expect(find.textContaining('Type any message in it'), findsOneWidget);
+    expect(find.textContaining('not heard from yet'), findsOneWidget);
+    expect(find.textContaining('the helper says it too'), findsNothing);
+    expect(find.textContaining('/home/ada/study'), findsNothing);
+    await end(t, d);
+  });
+
+  testWidgets('says where else Claude runs, and adds it', (t) async {
+    final gone = project('bridge', 'Bridge monitoring', more: {'session': null});
+    fake
+      ..projects = [gone]
+      ..elsewhere = ['/home/ada/study'];
+    final d = await start(t, fake);
+    await tap(t, find.text('Bridge monitoring'));
+    expect(find.textContaining('/home/ada/study'), findsOneWidget);
+    fake.elsewhere = [];
+    await tap(t, find.text('Add study'));
+    expect(sent('add').single, containsPair('path', '/home/ada/study'));
+    expect(find.textContaining('/home/ada/study'), findsNothing);
+    // Nothing of it where a session is known.
+    fake
+      ..projects = [project('bridge', 'Bridge monitoring')]
+      ..elsewhere = ['/home/ada/study'];
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.textContaining('/home/ada/study'), findsNothing);
+    // Nor in a folder further on.
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await tap(t, find.byTooltip('Add a project'));
+    expect(find.text('/home/ada/study'), findsOneWidget);
+    await tap(t, find.text('Add'));
+    expect(sent('add').last, containsPair('path', '/home/ada/study'));
+    await tap(t, find.text('paper'));
+    expect(find.text('/home/ada/study'), findsNothing);
     await end(t, d);
   });
 

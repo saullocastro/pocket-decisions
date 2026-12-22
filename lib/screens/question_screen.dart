@@ -180,7 +180,7 @@ class _QuestionScreenState extends State<QuestionScreen> {
     final theme = Theme.of(context);
     final quiet = TextStyle(color: theme.colorScheme.onSurfaceVariant);
     return Scaffold(
-      appBar: AppBar(title: Text('${q.id} · ${e.project.name}')),
+      appBar: AppBar(title: Text('${q.id} · ${decisions.nameOf(e)}')),
       // The height that the keyboard leaves.
       body: LayoutBuilder(
         builder: (context, room) => Column(

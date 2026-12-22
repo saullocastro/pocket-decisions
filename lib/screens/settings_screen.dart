@@ -91,8 +91,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               applicationVersion: appVersion,
               applicationLegalese: 'Free and open source (BSD 3-Clause). No ads, accounts or tracking.\ngithub.com/saullocastro/pocket-decisions',
               children: const [
-                SizedBox(height: 12),
-                Text('Written by Claude (Anthropic). Conceptualisation and requirements by Saullo Castro.'),
+                // The dialog indents its own text by this much, but not these.
+                Padding(
+                  padding: EdgeInsets.fromLTRB(24, 12, 24, 0),
+                  child: Text('Written by Claude (Anthropic). Conceptualisation and requirements by Saullo Castro.'),
+                ),
               ],
             ),
           ),
