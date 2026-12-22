@@ -21,6 +21,8 @@ dependencies:
   local_auth: ^3.0.4
   # The time, which tests can set.
   clock: ^1.1.2
+  workmanager: ^0.10.10
+  flutter_local_notifications: ^23.2.0
 
 dev_dependencies:
   flutter_launcher_icons: ^0.14.4

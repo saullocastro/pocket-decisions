@@ -67,6 +67,15 @@ class Decisions extends ChangeNotifier {
     super.dispose();
   }
 
+  /// Stops what is under way, and returns once nothing is saved any more.
+  Future<void> end() async {
+    dispose();
+    for (final l in [..._links.values]) {
+      l.link.close();
+    }
+    await Future.wait([..._running.values]);
+  }
+
   void _changed() {
     if (!_disposed) notifyListeners();
   }
