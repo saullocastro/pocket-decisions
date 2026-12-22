@@ -103,7 +103,8 @@ void main() {
     await d.syncAll();
     await t.pumpAndSettle();
     expect(find.text('Now 3 TB.', findRichText: true), findsNothing, reason: 'the text does not change under the reader');
-    expect(find.text('Look at the new wording first'), findsOneWidget);
+    await tap(t, find.text('Look at the new wording first'));
+    expect(sent('answer'), isEmpty);
     await tap(t, find.text('Show the new wording'));
     expect(find.text('Now 3 TB.', findRichText: true), findsOneWidget);
     expect(note(t), 'Which analysis?');
@@ -225,6 +226,24 @@ void main() {
     await end(t, d);
   });
 
+  testWidgets('an answer that arrived counts, also before the next overview', (t) async {
+    final d = await start(t, fake);
+    fake.reply = (r) => r['op'] == 'list' ? throw LinkError('lost') : null;
+    await openQuestion(t, title);
+    await tap(t, find.text('Agree'));
+    await tap(t, find.text('Send'));
+    expect(sent('answer'), hasLength(1));
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.textContaining('Claude hasn\'t read it yet'), findsOneWidget);
+    // Another computer now: it doesn't have it.
+    fake.reply = null;
+    await d.saveMachine(Machine(id: 'm1', hostname: 'other', username: 'ada'));
+    await t.pumpAndSettle();
+    expect(sent('answer'), hasLength(2));
+    await end(t, d);
+  });
+
   testWidgets('of two answers at once, only the one that failed is taken back', (t) async {
     final d = await start(t, fake), e = d.projects.single;
     fake.error = LinkError('away');
@@ -241,7 +260,7 @@ void main() {
 
   testWidgets('what could not be read is not overwritten', (t) async {
     final machines = jsonEncode([lab.toJson()]);
-    final d = await start(t, fake, saved: {'outbox_v1': 'broken'});
+    final d = await start(t, fake, saved: {'outbox_v1': 'broken', 'drafts_v1': '{"m1/bridge/Q12":{"reply":"agree","note":"n"}}'});
     expect(find.text('Could not read what is saved on this phone'), findsOneWidget);
     expect(find.byTooltip('Machines'), findsNothing);
     await expectLater(d.saveMachine(Machine(id: 'm2', hostname: 'b', username: 'u')), throwsStateError);
@@ -249,6 +268,7 @@ void main() {
     await d.saveDrafts();
     expect(jsonEncode([for (final m in await Store.machines()) m.toJson()]), machines);
     await expectLater(Store.outbox(), throwsFormatException);
+    expect((await Store.drafts()).values.single.note, 'n');
     await end(t, d);
   });
 

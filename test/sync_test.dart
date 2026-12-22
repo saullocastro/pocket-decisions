@@ -286,14 +286,6 @@ void main() {
     }
   });
 
-  test('the machine became another computer', () async {
-    await d.answer(entry(), q('Q12'), Reply.agree, '');
-    d.outbox.single.state = PendingState.sent; // to the old one
-    await d.saveMachine(Machine(id: 'm1', hostname: '127.0.0.1', port: machine.port, username: 'me', label: 'New'));
-    await d.sync(machine.id);
-    expect((await there()).keys, ['Q12']);
-  });
-
   test('browses and chooses folders', () async {
     Directory('${home.path}/second/.git').createSync(recursive: true);
     final link = d.open(machine);
