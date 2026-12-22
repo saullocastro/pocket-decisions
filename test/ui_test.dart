@@ -321,6 +321,14 @@ void main() {
     await end(t, d);
   });
 
+  testWidgets('says who made it', (t) async {
+    final d = await start(t, fake);
+    await tap(t, find.byTooltip('Settings'));
+    await tap(t, find.text('About'));
+    expect(find.text('Written by Claude (Anthropic). Conceptualisation and requirements by Saullo Castro.'), findsOneWidget);
+    await end(t, d);
+  });
+
   testWidgets('says so when sending takes long, and why it was refused', (t) async {
     final d = await start(t, fake);
     fake.hold = Completer();
