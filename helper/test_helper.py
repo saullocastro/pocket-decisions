@@ -659,6 +659,7 @@ if args[0] == "dump-screen":
     n = int(file("frame") or 0); file("frame", str(n + 1))
     footer = "  mode \u00b7 esc to interrupt" if file("busy") else file("footer") or "  mode"
     print("\n".join([rule, " Do it?", " \u276f 1. Yes", "   2. No"] if file("dialog") else ["\u25cf Done %%d" %% (n if file("moving") else 0), "\u2500\u2500\u2500 \u2191 1 more " + "\u2500" * 9 if more else rule, "\x1b[m" + ("  " if more else "\u276f\xa0") + lines[0]] + ["  " + l for l in lines[1:]] + [rule, footer]))
+    if text and file("opens"): file(file("opens"), '{"parkedJobId": "a1"}')  # just after this look
 elif args[0] == "paste": file("prompt", file("intrude") + args[-1], "a")
 elif args[0] == "send-keys": file("sent", file("prompt") + "\n", "a"); file("back") or file("prompt", "")
 """ % sys.executable
@@ -797,6 +798,11 @@ class Typing(Helper):
         self.claude_says(parkedJobId="a1"); self.put("intrude", ""); self.put("prompt", self.got("prompt").replace("x", "")); time.sleep(0.6)
         self.assertEqual(self.got("sent"), ""); self.assertIn("agent view", self.listed()["trouble"])
 
+    def test_the_agent_view_opens_during_the_last_look(self):
+        self.begin(); self.claude_says(); pid = json.loads(self.read(self.home + "/.pocket-decisions/sessions/s1.json"))["pid"]
+        self.put("opens", ".claude/sessions/%d.json" % pid); self.app(**self.answer())
+        self.until(lambda: "agent view" in (self.listed()["trouble"] or "")); self.assertTrue(self.got("prompt")); self.assertEqual(self.got("sent"), "")
+
     def test_enter_is_not_pressed_for_ever(self):
         # Blocked, the line comes back to the prompt.
         self.env["POCKET_DECISIONS_AGAIN"] = "0.2"; self.begin(); self.put("back", "1"); self.app(**self.answer())
@@ -850,6 +856,7 @@ class Typing(Helper):
 for part in (Files, Projects, Sessions, Typing):
     for name in dir(Helper):  # not all over again
         if name.startswith("test_"): setattr(part, name, None)
+del part  # or its tests are found twice
 
 
 if __name__ == "__main__":
