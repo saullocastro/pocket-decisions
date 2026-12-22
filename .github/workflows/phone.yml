@@ -49,13 +49,13 @@ jobs:
           flutter pub get
           flutter build apk --release --target-platform android-x64 -t tool/phone_check.dart
           python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet asyncssh==2.25.0
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet asyncssh==2.25.0 pillow
       - name: Check
         run: |
           nohup "$ANDROID_HOME/emulator/emulator" -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/emulator.log" 2>&1 &
           sleep 10; pgrep -f 'avd phone' >/dev/null || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
           timeout 600 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done' || { tail -50 "$RUNNER_TEMP/emulator.log"; exit 1; }
-          POCKET_TEST_PYTHON="$RUNNER_TEMP/venv/bin/python" timeout 900 python3 tool/phone_check.py build/app/outputs/flutter-apk/app-release.apk shots
+          POCKET_TEST_PYTHON="$RUNNER_TEMP/venv/bin/python" timeout 900 "$RUNNER_TEMP/venv/bin/python" tool/phone_check.py build/app/outputs/flutter-apk/app-release.apk shots
       - uses: actions/upload-artifact@v4
         if: always()
         with:

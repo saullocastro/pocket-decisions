@@ -8,6 +8,8 @@ allow `adb root`, for its clock. What the tests of the app can't show: that
 Android starts the check with the app closed, that it can read the storage
 and reach the machine from there, and that the notification has its icon.
 """
+import base64
+import io
 import os
 import re
 import subprocess
@@ -41,13 +43,24 @@ def until(what, look, seconds=60):
             return found
         time.sleep(1)
     shot("failed")
-    print(adb("logcat", "-d", "-t", "400", check=False))
+    log = adb("logcat", "-d", check=False).split("\n")
+    print("\n".join([line for line in log if re.search(r"flutter|WM-|AndroidRuntime|JobScheduler|" + re.escape(APP), line)][-150:]))
     sys.exit("FAILED " + what)
 
 
 def shot(name):
     with open(os.path.join(SHOTS, name + ".png"), "wb") as f:
         subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=f)
+    try:
+        from PIL import Image
+    except ImportError:
+        return
+    # Also in the log, for who can't get at the files.
+    small = Image.open(f.name).convert("RGB")
+    small.thumbnail((400, 900))
+    out = io.BytesIO()
+    small.save(out, "JPEG", quality=60)
+    print("SHOT", name, base64.b64encode(out.getvalue()).decode(), flush=True)
 
 
 def notice():
@@ -119,7 +132,7 @@ def main():
 
         shell("input keyevent HOME")
         time.sleep(3)
-        shell("am kill " + APP)
+        shell("kill -9 " + running())  # as when Android needs the memory
         until("the app is closed", lambda: not running())
         ask(first, second)
         check_now()
