@@ -800,6 +800,9 @@ class Sessions(Helper):
         self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.write("{}", self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
         os.makedirs(self.home + "/.claude/jobs/j"); self.write(json.dumps({"forkParentSessionId": "s2"}), self.home + "/.claude/jobs/j/state.json"); self.hook("end", session="s1")
         self.background("b", {"jobId": "j"}, source="fork"); self.assertEqual(self.session("b")["introduced"], "other"); self.assertTrue(self.owns("s1"))
+        # One that can't be read is no reason to say nothing.
+        os.makedirs(self.home + "/.claude/jobs/k/state.json"); self.change("b", state="ended"); self.change("s1", since="2026-01-01T00:00:00Z")
+        self.background("c", {"jobId": "k"}, source="fork"); self.assertEqual(self.session("c")["introduced"], "other")
 
     def test_of_two_in_the_agent_view_the_right_one_is_the_origin(self):
         self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.other("s1")

@@ -743,7 +743,10 @@ def came_from(session):
     there, job = [s for s in here if alive(s)], noted(session, "jobId")
     if job:
         # /fork says it: that one goes on in the terminal.
-        state = load(os.path.join(os.path.dirname(notes_folder()), "jobs", re.sub(r"[^\w-]", "_", str(job)), "state.json"))
+        try:
+            state = load(os.path.join(os.path.dirname(notes_folder()), "jobs", re.sub(r"[^\w-]", "_", str(job)), "state.json"))
+        except (Trouble, OSError):
+            state = None  # not ours to mend
         parent = state.get("forkParentSessionId") if isinstance(state, dict) else None
         parent = next((s for s in everyone() if s["id"] == parent), None)
         if parent:
