@@ -480,6 +480,35 @@ class Projects(Helper):
         folder = self.home + "/.pocket-decisions/projects/%s/typed" % key; os.mkdir(folder); self.write('{"sent": 1, "tries": 3}', folder + "/ask001")
         self.hook("end"); self.hook("start", session="n", source="startup"); self.assertFalse(self.listed()["asks"][0]["typed"])
 
+    def test_one_odd_project_does_not_stop_the_others(self):
+        for name in ("a-odd", "z-odd"):
+            os.mkdir(self.home + "/" + name); os.symlink("../elsewhere.md", self.home + "/%s/QUESTION_TO_AUTHOR.md" % name); self.run_("add", self.home + "/" + name)
+        self.write("x", self.home + "/elsewhere.md"); mine = next(p for p in self.app(op="list")["projects"] if p["folder"] == self.project)
+        self.app(op="ask", project=mine["key"], id="ask001", kind="update", at="")
+        line = next(p["line"] for p in self.app(op="prompts")["prompts"] if p["kind"] == "update")
+        self.assertIn("add every decision", json.dumps(self.hook("prompt", prompt=line)))
+
+    def test_a_settled_question_of_an_older_layout(self):
+        text = "# Questions\n\n## Q1: Which?\n\nThis.\n\n## Q2: When?\n\nNow.\n"; self.write(text); edit = dict(tool_input={"file_path": self.file})
+        self.hook("edit", **edit); self.hook("stop"); self.write(text[:text.index("## Q2")])
+        self.assertEqual((self.hook("edit", **edit), self.hook("stop")), ({}, {})); self.assertEqual((self.listed()["status"], self.listed()["prompt"]), ("older", "convert"))
+
+    def test_bringing_an_older_layout_up_to_date(self):
+        ask = lambda: self.app(op="ask", project=self.listed()["key"], id="ask00%d" % len(self.read()), kind="update", at="")
+        line = next(p["line"] for p in self.app(op="prompts")["prompts"] if p["kind"] == "update")
+        ask(); self.assertIn("mend what it reports", json.dumps(self.hook("prompt", prompt=line)))
+        self.write("# Questions\n\n1. Which?\n"); ask(); text = json.dumps(self.hook("prompt", prompt=line))
+        self.assertIn("add every decision", text); self.assertNotIn("mend what it reports", text)
+
+    def test_trouble_of_an_answer_since_read(self):
+        self.app(**self.answer()); info = self.home + "/.pocket-decisions/projects/%s/info.json" % self.listed()["key"]
+        self.write(json.dumps(dict(json.loads(self.read(info)), trouble="some")), info); self.run_("answers"); self.assertIsNone(self.listed()["trouble"])
+
+    def test_browsing_many(self):
+        many = self.home + "/many"; os.mkdir(many); [os.mkdir(many + "/d%03d" % i) for i in range(201)]; os.symlink("../bridge", many + "/link")
+        found = {f["name"]: f for f in self.app(op="browse", path=many)["folders"]}
+        self.assertEqual((len(found), found["link"]["chosen"], found["link"]["path"], found["d000"]["chosen"]), (202, True, self.project, False))
+
     def test_an_older_layout_is_left_as_it_is(self):
         self.write("# Questions\n\n1. Which?\n"); text = json.dumps(self.hook("start", session="n", source="startup")); self.assertIn("Leave it as it is", text)
         self.app(op="ask", project=self.listed()["key"], id="ask001", kind="convert", at="")
@@ -514,6 +543,9 @@ class Projects(Helper):
         state = lambda name: json.loads(self.read(self.home + "/.pocket-decisions/sessions/%s.json" % name))["state"]
         self.assertEqual((state("s1"), state("s2")), ("moved", "idle")); self.assertIn("agent view", json.loads(self.read(self.home + "/.pocket-decisions/projects/%s/info.json" % self.listed()["key"]))["trouble"])
         self.assertNotIn("decision", self.hook("prompt", prompt=line)); self.assertEqual(state("s1"), "working")
+        # One typed there longer ago has nothing to do with it.
+        self.write(json.dumps({"line": line, "at": time.time() - 70}), folder + "k7f3qa")
+        self.assertNotIn("decision", self.hook("prompt", session="s2", env=env, prompt=line)); self.assertEqual(state("s1"), "working")
 
 
 class Sessions(Helper):
@@ -562,6 +594,17 @@ class Sessions(Helper):
         self.assertTrue(self.listed()["session"] is not None)
         # It is this one's pane again once it takes a prompt.
         self.hook("prompt"); self.assertEqual(self.state("s1"), "working"); self.assertTrue(self.owns("s1"))
+    def note(self, **said):
+        os.makedirs(self.home + "/.claude/sessions", exist_ok=True); self.write(json.dumps(said), self.home + "/.claude/sessions/%d.json" % os.getpid())
+
+    def test_another_terminal_went_to_the_agent_view(self):
+        self.alive("s1"); self.note(); self.background("fork", source="fork"); self.assertNotEqual(self.state("s1"), "moved")
+        self.note(parkedJobId="a1"); self.background("fork2", source="fork"); self.assertEqual(self.state("s1"), "moved")
+
+    def test_what_the_agent_view_left_behind_keeps_nothing(self):
+        self.alive("s1"); self.note(); self.hook("start", session="s2"); self.assertTrue(self.owns("s1"))
+        self.note(parkedJobId="a1"); self.hook("start", session="s3"); self.assertTrue(self.owns("s3"))
+
     def state(self, name): return json.loads(self.read(self.home + "/.pocket-decisions/sessions/%s.json" % name))["state"]
 
     def test_one_in_the_background_makes_way(self):
@@ -660,7 +703,7 @@ if args[0] == "dump-screen":
     footer = "  mode \u00b7 esc to interrupt" if file("busy") else file("footer") or "  mode"
     print("\n".join([rule, " Do it?", " \u276f 1. Yes", "   2. No"] if file("dialog") else ["\u25cf Done %%d" %% (n if file("moving") else 0), "\u2500\u2500\u2500 \u2191 1 more " + "\u2500" * 9 if more else rule, "\x1b[m" + ("  " if more else "\u276f\xa0") + lines[0]] + ["  " + l for l in lines[1:]] + [rule, footer]))
     if text and file("opens"): file(file("opens"), '{"parkedJobId": "a1"}')  # just after this look
-elif args[0] == "paste": file("prompt", file("intrude") + args[-1], "a")
+elif args[0] == "paste": file("lost", args[-1] + "\n", "a") if file("hangs") else file("prompt", file("intrude") + args[-1], "a")
 elif args[0] == "send-keys": file("sent", file("prompt") + "\n", "a"); file("back") or file("prompt", "")
 """ % sys.executable
 
@@ -754,7 +797,7 @@ class Typing(Helper):
         self.put("moving", ""); self.until(lambda: self.got("sent"))
 
     def test_enter_is_not_pressed_on_something_else(self):
-        self.begin(); self.put("intrude", "rm everything "); self.app(**self.answer())
+        self.env["POCKET_DECISIONS_AGAIN"] = "1"; self.begin(); self.put("intrude", "rm everything "); self.app(**self.answer())
         self.until(lambda: self.listed()["trouble"]); time.sleep(0.5)
         self.assertEqual((self.got("sent"), self.got("prompt").count("I answered")), ("", 1))
         # Typed again once that is gone.
@@ -791,7 +834,37 @@ class Typing(Helper):
         os.makedirs(self.home + "/.claude/sessions", exist_ok=True); self.put(".claude/sessions/%d.json" % pid, json.dumps(dict(said, pid=pid)))
 
     def test_the_agent_view_was_opened(self):
-        self.begin(); self.claude_says(parkedJobId="a1"); self.nothing("agent view"); self.claude_says(); self.until(lambda: self.got("sent"))
+        self.begin(); self.claude_says(parkedJobId="a1"); self.nothing("agent view")
+        self.assertEqual(self.state(), "moved"); self.claude_says(); self.hook("prompt"); self.hook("stop"); self.until(lambda: self.got("sent"))
+    def state(self): return json.loads(self.read(self.home + "/.pocket-decisions/sessions/s1.json"))["state"]
+
+    def test_the_agent_view_with_nothing_to_tell(self):
+        self.begin(); self.claude_says(parkedJobId="a1"); self.until(lambda: self.state() == "moved"); self.assertIsNone(self.listed()["trouble"])
+
+    def test_claude_s_own_note_cannot_be_read(self):
+        self.begin(); self.claude_says(); pid = json.loads(self.read(self.home + "/.pocket-decisions/sessions/s1.json"))["pid"]
+        note = ".claude/sessions/%d.json" % pid
+        self.put(note, '{"parked'); self.nothing("can't tell"); self.assertNotEqual(self.state(), "moved")
+        # At once: without any note it would be typed.
+        os.symlink(self.home + "/" + note, self.home + "/link"); os.rename(self.home + "/link", self.home + "/" + note); time.sleep(1); self.assertEqual((self.got("prompt"), self.got("sent")), ("", ""))
+        self.claude_says(); self.until(lambda: self.got("sent"))
+
+    def test_what_is_typed_does_not_show(self):
+        self.env["POCKET_DECISIONS_AGAIN"] = "0.2"; self.begin(); self.put("hangs", "1"); self.app(**self.answer())
+        self.until(lambda: "typed three times" in (self.listed()["trouble"] or ""), 20); time.sleep(0.5); self.assertEqual(self.got("lost").count("\n"), 3)
+
+    def test_it_is_not_typed_again_at_once(self):
+        self.begin(); self.put("hangs", "1"); self.app(**self.answer()); self.until(lambda: self.listed()["trouble"]); time.sleep(0.5)
+        self.assertEqual(self.got("lost").count("\n"), 1)
+
+    def test_a_prompt_taken_back_but_still_there(self):
+        self.begin(); line = next(p["line"] for p in self.app(op="prompts")["prompts"] if p["kind"] == "convert")
+        self.put("prompt", line); self.app(**self.answer()); time.sleep(0.7); self.assertEqual((self.got("prompt"), self.got("sent")), (line, ""))
+        self.put("prompt", ""); self.until(lambda: self.got("sent")); self.assertTrue(self.got("sent").startswith("I answered"))
+
+    def test_the_watcher_s_own_file_is_gone(self):
+        self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); mine = self.home + "/.pocket-decisions/sessions/s1.watcher"
+        os.unlink(mine); self.until(lambda: os.path.exists(mine)); self.app(**self.answer()); self.until(lambda: self.got("sent"))
 
     def test_the_agent_view_is_opened_before_enter(self):
         self.begin(); self.put("intrude", "x"); self.app(**self.answer()); self.until(lambda: self.got("prompt"))
@@ -817,6 +890,10 @@ class Typing(Helper):
         self.begin(); state = self.home + "/.pocket-decisions"; self.app(**self.answer(reply="agree"))
         os.rename(state, state + "-away"); os.symlink(state, state); time.sleep(0.5); os.unlink(state); os.rename(state + "-away", state)
         self.until(lambda: self.got("sent"))
+
+    def test_the_home_folder_is_not_there_for_a_moment(self):
+        self.env["POCKET_DECISIONS_AGAIN"] = "0.6"; self.begin(); state = self.home + "/.pocket-decisions"; time.sleep(1.5)
+        os.rename(state, state + "-away"); time.sleep(0.4); os.rename(state + "-away", state); self.app(**self.answer()); self.until(lambda: self.got("sent"))
 
     def test_the_watcher_was_killed(self):
         self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); pid = int(self.read(self.home + "/.pocket-decisions/sessions/s1.watcher").split()[0])
