@@ -14,7 +14,11 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import socket
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -22,17 +26,52 @@ import time
 
 HOME = os.environ.get("POCKET_DECISIONS_HOME") or os.path.expanduser("~/.pocket-decisions")
 SELF = os.path.join(HOME, "bin", "pocket-decisions")
+ANSWERS = os.path.join(HOME, "bin", "pocket-answers")  # the same, for Claude's commands only
 MAIN = "QUESTION_TO_AUTHOR.md"
-NAME = re.compile(r"QUESTION_TO_AUTHOR(\.[\w-]+)?\.md$")
-ID = re.compile(r"[a-z0-9]{6,32}$")
+NAME = re.compile(r"QUESTION_TO_AUTHOR(\.[\w-]+)?\.md")
+ID = re.compile(r"[a-z0-9]{6,32}")
 REPLIES = ("agree", "explain", "custom")
 NOTE_LIMIT = 6000
+FILE_LIMIT = 1000000
+
+
+class Trouble(Exception):
+    """Something to tell whoever is waiting for it, in so many words."""
+
+
+def short(text, limit):
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit - 1] + "\u2026"
+
 
 # ---------------------------------------------------------------- the file
 
 NEEDED = ("blocking", "soon", "whenever")
 FIELDS = {"needed", "meanwhile", "follows"}
 B = r"[*_]{0,2}"  # bold or italic marks, allowed around any label
+
+
+class Fence:
+    """Follows ``` and ~~~ blocks, line by line."""
+
+    open = None
+
+    def plain(self, line):
+        """Whether the line is outside of them."""
+        s = line.strip()
+        f = re.match(r"(`{3,}|~{3,})", s)
+        if self.open:
+            if s.startswith(self.open) and not s.strip(self.open[0]):
+                self.open = None
+            return False
+        if f and not (s[0] == "`" and "`" in s[len(f.group(1)):]):
+            self.open = f.group(1)
+            return False
+        return True
+
+
+UNCLOSED_TOP = "the top part has no closing ---"
+UNCLOSED_CODE = "a code block is not closed"
 
 
 def parse(text):
@@ -45,26 +84,22 @@ def parse(text):
             m = re.match(r"\s*(\w+)\s*:\s*(.*)", lines[i])
             if m: head[m[1].lower()] = m[2].strip().strip("\"'")
             i += 1
-        if i == len(lines): return head, [], [(1, "the top part has no closing ---")]
+        if i == len(lines): return head, [], [(1, UNCLOSED_TOP)]
         i += 1
     for key in ("format", "project", "now"):
         if not head.get(key): problems.append((1, f"the top part has no '{key}:'"))
     if head.get("format", "1") != "1": problems.append((1, f"unknown format {head['format']}"))
-    q, part, fence = None, None, None
+    q, part, fence = None, None, Fence()
     for n, line in enumerate(lines[i:], i + 1):
         s = line.strip()
-        f = re.match(r"(`{3,}|~{3,})", s)
-        if f:
-            if fence is None: fence = f[1]
-            elif s.startswith(fence) and not s.strip(fence[0]): fence = None
-        plain = fence is None and not f
+        plain = fence.plain(line)
         if plain and re.match(r"##?\s", line):
-            m = re.match(rf"##?\s+{B}Q\s*(\d+){B}\s*[:.\u2013\u2014-]\s*{B}(.+?){B}\s*$", line, re.I)
+            m = re.match(rf"##?\s+{B}Q\s*(\d{{1,6}}){B}\s*[:.\u2013\u2014-]\s*{B}(.+?){B}\s*$", line, re.I)
             if m:
                 q = dict(id=f"Q{int(m[1])}", title=m[2].strip(), line=n, text=[], options={}, recommendation="")
                 questions.append(q); part = "text"
             else:
-                q = None; problems.append((n, f"heading is not '## Q<number>: title': {s}"))
+                q = None; problems.append((n, f"heading is not '## Q<number>: title', but \u201c{short(s, 60)}\u201d"))
             continue
         if q is None:
             if s and questions == [] and not problems: problems.append((n, "text before the first question"))
@@ -77,13 +112,15 @@ def parse(text):
             if m:
                 if m[1] in q["options"]: problems.append((n, f"{q['id']}: option {m[1]} is there twice"))
                 q["options"][m[1]] = m[2].strip(); part = m[1]; continue
-            m = re.match(rf"\s*(?:[-*+]\s+|#+\s+)?{B}Recommendation{B}\s*:?{B}\s*(.*)", line, re.I)
-            if m: q["recommendation"] = m[1].strip(); part = "recommendation"; continue
+            m = re.match(rf"\s*(?:[-*+]\s+|#+\s+)?{B}Recommendation{B}\s*:{B}\s*(.*)", line, re.I)
+            if m:
+                if q["recommendation"]: problems.append((n, f"{q['id']}: there is a second recommendation"))
+                q["recommendation"] = f"{q['recommendation']} {m[1].strip()}".strip(); part = "recommendation"; continue
         if part == "text" or (part in q["options"] and not s): q["text"].append(line) if part == "text" else None
         elif part == "recommendation": q["recommendation"] = f"{q['recommendation']} {s}".strip()
         elif line[:1].isspace(): q["options"][part] += " " + s
         elif s: part = "text"; q["text"].append(line)
-    if fence: problems.append((len(lines), "a code block is not closed"))
+    if fence.open: problems.append((len(lines), UNCLOSED_CODE))
     seen = {}
     for q, after in zip(questions, questions[1:] + [None]):
         q["end"] = after["line"] - 1 if after else len(lines)
@@ -102,29 +139,63 @@ def parse(text):
             if not q["recommended"] or set(q["recommended"]) - set(q["options"]):
                 bad("the recommendation does not start with the letter of an option")
         parts = [q["title"], q["text"], *(f"{k}:{v}" for k, v in sorted(q["options"].items())), q["recommendation"]]
-        q["wording"] = hashlib.sha256("\0".join(" ".join(p.split()) for p in parts).encode()).hexdigest()[:8]
+        q["wording"] = hashlib.sha256("\0".join(" ".join(p.split()) for p in parts).encode("utf-8", "surrogateescape")).hexdigest()[:8]
     return head, questions, sorted(problems)
 
 
+def sections(text):
+    """The closed questions in the decided file: {id: its text}."""
+    result, id, fence = {}, None, Fence()
+    for line in text.splitlines(True):
+        m = fence.plain(line) and re.match(r"## (Q\d+):", line)
+        if m:
+            id = m.group(1)
+            result[id] = ""
+        if id:
+            result[id] += line
+    if fence.open:
+        raise Trouble("a code block in the file of decided questions is not closed")
+    return result
+
+
+# ------------------------------------------------------------------- files
+
 def read(path):
+    """The text, or None without a file. Line ends, and bytes that are not
+    UTF-8, come out the same when it is written again."""
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            return f.read()
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise Trouble("%s is not a regular file" % path)
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+            text = f.read(FILE_LIMIT + 1)
     except (FileNotFoundError, NotADirectoryError):
         return None
+    if len(text) > FILE_LIMIT:
+        raise Trouble("%s is too big" % path)
+    return text
 
 
-def replace(path, text, mode=0o600):
+def private():
+    """Our folder, closed to others whatever the umask says."""
+    os.makedirs(HOME, mode=0o700, exist_ok=True)
+    if os.stat(HOME).st_mode & 0o077:
+        os.chmod(HOME, 0o700)
+
+
+def replace(path, text):
     """Writes the whole file or nothing."""
     path = os.path.realpath(path)
+    private()
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     try:
         mode = os.stat(path).st_mode & 0o777
     except OSError:
-        pass
+        umask = os.umask(0o077)
+        os.umask(umask)
+        mode = 0o666 & ~umask
     fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".pocket-")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
@@ -143,11 +214,67 @@ def load(path, default=None):
 
 
 def save(path, value):
-    replace(path, json.dumps(value, ensure_ascii=False, indent=1) + "\n")
+    replace(path, json.dumps(value, indent=1) + "\n")
+
+
+def remove(path):
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+class Lock:
+    """One process at a time, also on a home shared between machines."""
+
+    def __init__(self, path):
+        self.path = path + ".lock"
+
+    def __enter__(self):
+        private()
+        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        end = time.time() + 10
+        while True:
+            try:
+                os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+                return self
+            except FileExistsError:
+                pass
+            try:
+                # It is held for milliseconds: this one's holder was killed.
+                if time.time() - os.stat(self.path).st_mtime > 60:
+                    remove(self.path)
+                    continue
+            except OSError:
+                continue
+            if time.time() > end:
+                raise Trouble("another command is busy with this; try again")
+            time.sleep(0.02)
+
+    def __exit__(self, *_):
+        remove(self.path)
 
 
 def now():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def clean(value):
+    """For showing: bytes that weren't UTF-8 become a mark."""
+    if isinstance(value, str):
+        return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    if isinstance(value, dict):
+        return {clean(k): clean(v) for k, v in value.items()}
+    return [clean(v) for v in value] if isinstance(value, (list, tuple)) else value
+
+
+def say(text):
+    sys.stdout.buffer.write(clean(text).encode("utf-8") + b"\n")
+    sys.stdout.buffer.flush()
+
+
+def heard():
+    return json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
 
 
 # ------------------------------------------------------------- one project
@@ -156,15 +283,19 @@ class Project:
     """A questions file, and what is kept about it."""
 
     def __init__(self, file):
-        self.file = os.path.realpath(file)
+        folder, name = os.path.split(os.path.abspath(file))
+        m = NAME.fullmatch(name)
+        if not m:
+            raise Trouble("%s is not the name of a questions file" % name)
+        folder = os.path.realpath(folder)
+        self.file = os.path.join(folder, name)
+        self.decided_file = os.path.join(folder, "QUESTIONS_DECIDED%s.md" % (m.group(1) or ""))
         self.key = hashlib.sha256(self.file.encode("utf-8", "surrogateescape")).hexdigest()[:12]
         self.dir = os.path.join(HOME, "projects", self.key)
-        base = os.path.basename(self.file).replace("QUESTION_TO_AUTHOR", "QUESTIONS_DECIDED")
-        self.decided_file = os.path.join(os.path.dirname(self.file), base)
 
     @staticmethod
     def by_key(key):
-        if not re.match(r"[0-9a-f]{12}$", str(key)):
+        if not re.fullmatch(r"[0-9a-f]{12}", str(key)):
             return None
         info = load(os.path.join(HOME, "projects", key, "info.json"))
         return Project(info["file"]) if info else None
@@ -176,43 +307,58 @@ class Project:
         return load(self.path("info.json"), {})
 
     def register(self, **more):
-        info = self.info()
-        new = {k: v for k, v in dict(info, file=self.file, **more).items() if v is not None}
-        if new != info:
-            save(self.path("info.json"), new)
+        with Lock(self.path("info.json")):
+            info = self.info()
+            new = {k: v for k, v in dict(info, file=self.file, **more).items() if v is not None}
+            if new != info:
+                save(self.path("info.json"), new)
+
+    def decided(self):
+        if os.path.exists(self.file) and os.path.exists(self.decided_file) and os.path.samefile(self.file, self.decided_file):
+            raise Trouble("%s and %s are the same file" % (self.file, self.decided_file))
+        return sections(read(self.decided_file) or "")
 
     def questions(self):
-        """(head, questions, problems), with what only the past can tell."""
+        """(head, questions, problems), with what only the past can tell. A
+        question that can't be told from another is marked stuck."""
         text = read(self.file)
-        if text is None:
-            return {}, [], []
-        head, questions, problems = parse(text)
-        closed = set(re.findall(r"^## (Q\d+):", read(self.decided_file) or "", re.M))
-        here = {q["id"] for q in questions}
+        head, questions, problems = parse(text or "") if text is not None else ({}, [], [])
+        try:
+            closed = self.decided()
+        except Trouble as e:
+            return head, questions, problems + [(1, str(e))]
+        ids = [q["id"] for q in questions]
         for q in questions:
             if q["id"] in closed:
-                problems.append((q["line"], q["id"] + ": the number belongs to a question already closed; give it a new one"))
-        known = load(self.path("known.json"), {})
-        for id, title in sorted(known.items()):
-            if id not in here and id not in closed:
-                problems.append((1, '%s ("%s") disappeared: put it back, or close it with applied or withdraw' % (id, title)))
+                q["stuck"] = "the number belongs to a question already closed"
+                problems.append((q["line"], "%s: %s; give it a new one" % (q["id"], q["stuck"])))
+            elif ids.count(q["id"]) > 1:
+                q["stuck"] = "two questions have this number"
+        if not broken(problems):
+            for id, title in sorted(load(self.path("known.json"), {}).items()):
+                if id not in ids and id not in closed:
+                    problems.append((1, '%s ("%s") disappeared: put it back, or close it with applied or withdraw' % (id, short(title, 60))))
         return head, questions, problems
 
     def remember(self, questions):
         """Notes the open questions, to notice one that disappears."""
         known = load(self.path("known.json"), {})
+        closed = self.decided()
         new = dict(known, **{q["id"]: q["title"] for q in questions})
-        for id in re.findall(r"^## (Q\d+):", read(self.decided_file) or "", re.M):
-            new.pop(id, None)
+        new = {id: title for id, title in new.items() if id not in closed}
         if new != known:
             save(self.path("known.json"), new)
 
     # Answers. Each is a file that never changes; what became of it is noted
-    # beside it: typed/<id> when Claude was told to read it, delivered/<id>
-    # when it did, closed/<id> at the end.
+    # beside it: typed/<id> on telling Claude to read it, delivered/<id> when
+    # it did, closed/<id> at the end.
 
-    def answers(self):
-        """The newest answer to each question, oldest first."""
+    def answers(self, questions=None):
+        """The newest answer to each question, oldest first, each with how it
+        stands. Only looks: a file that is away for a moment, or being edited,
+        must not change what is known."""
+        questions = self.questions()[1] if questions is None else questions
+        decided = self.decided()
         newest = {}
         try:
             names = os.listdir(self.path("answers"))
@@ -222,171 +368,199 @@ class Project:
             a = load(self.path("answers", name)) if name.endswith(".json") else None
             if a and (a["question"] not in newest or a["received"] > newest[a["question"]]["received"]):
                 newest[a["question"]] = a
+        for a in newest.values():
+            same = [q for q in questions if q["id"] == a["question"]]
+            a["stands"] = ("current" if any(q["wording"] == a["wording"] for q in same) else "changed" if same
+                           else "closed" if a["question"] in decided else "missing")
+            a["typed"] = load(self.path("typed", a["id"]), {})
+            a["delivered"] = os.path.exists(self.path("delivered", a["id"]))
+            a["closed"] = load(self.path("closed", a["id"]))
+            if not a["closed"] and a["delivered"]:
+                if a["stands"] == "closed":
+                    a["closed"] = {"how": "too-late", "what": "", "at": a["at"]}
+                elif a["stands"] == "changed" and a["reply"] == "explain":
+                    a["closed"] = {"how": "explained", "what": "", "at": a["at"]}
         return sorted(newest.values(), key=lambda a: a["received"])
 
     def open_answers(self, questions=None):
-        """Answers still to be carried out, each with how it stands."""
-        questions = {q["id"]: q for q in (self.questions()[1] if questions is None else questions)}
-        result = []
-        for a in self.answers():
-            if self.closed(a["id"]):
-                continue
-            q = questions.get(a["question"])
-            a["typed"] = os.path.exists(self.path("typed", a["id"]))
-            a["delivered"] = os.path.exists(self.path("delivered", a["id"]))
-            a["title"] = q["title"] if q else a.get("title", "")
-            a["stands"] = "gone" if q is None else "current" if q["wording"] == a["wording"] else "changed"
-            if a["delivered"] and (a["stands"] == "gone" or a["reply"] == "explain" and a["stands"] == "changed"):
-                self.close(a["id"], "explained" if a["stands"] == "changed" else "too-late")
-                continue
-            a["recommendation"] = q["recommendation"] if q else ""
-            result.append(a)
-        return result
-
-    def closed(self, id):
-        return load(self.path("closed", id))
+        """Those still to be carried out."""
+        return [a for a in self.answers(questions) if not a["closed"]]
 
     def close(self, id, how, what=""):
-        if not self.closed(id):
+        if not load(self.path("closed", id)):
             save(self.path("closed", id), {"how": how, "what": what, "at": now()})
 
-    def mark(self, what, id):
-        """Notes it, and whether it is this process that did."""
-        os.makedirs(self.path(what), mode=0o700, exist_ok=True)
-        try:
-            os.close(os.open(self.path(what, id), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-            return True
-        except FileExistsError:
-            return False
-
-    def unmark(self, what, id):
-        try:
-            os.unlink(self.path(what, id))
-        except OSError:
-            pass
-
     def take_out(self, id, ending):
-        """Moves question [id] to the decided file, with [ending] below it."""
-        text = read(self.file) or ""
-        q = next((q for q in parse(text)[1] if q["id"] == id), None)
-        if q is None:
-            return None
-        lines = text.splitlines(True)
-        block = "".join(lines[q["line"] - 1:q["end"]]).strip()
-        rest = "".join(lines[:q["line"] - 1]).rstrip() + "\n\n" + "".join(lines[q["end"]:]).lstrip()
-        block = re.sub(r"^.*", "## %s: %s" % (id, q["title"]), block, count=1)
-        decided = read(self.decided_file) or "# Decided questions\n"
-        # Decided first: cut off between the two, it is in both, which shows.
-        if not re.search(r"^## %s:" % id, decided, re.M):
-            replace(self.decided_file, decided.rstrip() + "\n\n" + block + "\n\n" + ending.strip() + "\n", 0o644)
-        replace(self.file, rest.rstrip() + "\n", 0o644)
-        self.remember(parse(rest)[1])
-        return q
+        """Moves question [id] to the decided file, with [ending] below it.
+        None when that was done before."""
+        with Lock(self.path("closing")):
+            while True:
+                text, decided_text = read(self.file), read(self.decided_file)
+                closed = self.decided()
+                if text is None:
+                    raise Trouble("There is no %s." % self.file)
+                _, questions, problems = parse(text)
+                if broken(problems):
+                    raise Trouble("Mend %s first: %s." % (self.file, broken(problems)))
+                found = [q for q in questions if q["id"] == id]
+                if not found and id in closed:
+                    self.remember(questions)
+                    return None
+                if not found:
+                    raise Trouble("%s is not in %s, nor among the decided ones. If it was removed, put it back first." % (id, self.file))
+                if len(found) > 1:
+                    raise Trouble("%s is there twice: give the newer one another number first." % id)
+                q = found[0]
+                nl = "\r\n" if "\r\n" in text else "\n"
+                block = "## %s: %s" % (id, q["title"]) + nl + block_of(text, q).partition("\n")[2]
+                before, after = "".join(text.splitlines(True)[:q["line"] - 1]), "".join(text.splitlines(True)[q["end"]:])
+                # Cut off between the two files, it was in both: only the
+                # second half is left to do then.
+                if id in closed and not closed[id].startswith(block.rstrip()):
+                    raise Trouble("%s was already the number of another question, now closed: give this one a new number first." % id)
+                if read(self.file) != text:
+                    continue  # Claude is editing it
+                if id not in closed:
+                    replace(self.decided_file, (decided_text or "# Decided questions").rstrip() + nl * 2 + block.rstrip() + nl * 2 + ending.strip().replace("\n", nl) + nl)
+                replace(self.file, (before.rstrip() + nl * 2 + after).rstrip() + nl)
+                self.remember(parse(after)[1])
+                return q
+
+
+def broken(problems):
+    """What makes it unclear where questions begin and end, if anything."""
+    return next((m for _, m in problems if m in (UNCLOSED_TOP, UNCLOSED_CODE)), None)
+
+
+def block_of(text, q):
+    return "".join(text.splitlines(True)[q["line"] - 1:q["end"]]).strip() + "\n"
 
 
 def quoted(text):
     return "\n".join("> " + line if line else ">" for line in text.strip().splitlines())
 
 
-def short(text, limit):
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[:limit - 1] + "…"
+def command(file, *words):
+    return " ".join([shlex.quote(ANSWERS), "--file", shlex.quote(file)] + list(words))
 
 
-def command(project, *words):
-    return " ".join(['"%s"' % SELF, "--file", '"%s"' % project.file] + list(words))
+def readable(project):
+    """Goes on only if the file can be understood: how an answer stands
+    depends on it."""
+    head, questions, problems = project.questions()
+    if broken(problems):
+        raise Trouble("Mend %s first: %s." % (project.file, broken(problems)))
+    return questions
 
 
 def answers(project):
     """The answers still to be carried out, for Claude: new ones first, and no
     more than it is shown of a command's output."""
-    parts, size = [], 0
-    pending = sorted(project.open_answers(), key=lambda a: a["delivered"])
+    parts, told, size = [], [], 0
+    pending = sorted(project.open_answers(readable(project)), key=lambda a: a["delivered"])
     for a in pending:
-        said = {"agree": 'They agree with your recommendation ("%s").' % short(a["recommendation"], 300),
+        said = {"agree": "They agree with your recommendation, which was:\n" + quoted(a["recommendation"]),
                 "explain": "They need more explanation before they can decide.",
                 "custom": "Their answer:"}[a["reply"]]
         text = "[%s] %s: %s\n%s" % (a["id"], a["question"], short(a["title"], 200), said)
         if a["note"]:
             text += ("" if a["reply"] == "custom" else "\nTheir note:") + "\n" + quoted(a["note"])
-        if a["stands"] == "gone":
+        if a["stands"] == "closed":
             text += "\nThis question was closed before the answer came. If the answer changes anything, act on it or ask again under a new number."
+        elif a["stands"] == "missing":
+            text += "\nThis question is not in the file now. Put it back as it was before anything else; it was:\n" + quoted(a["asked"])
         elif a["stands"] == "changed":
-            text += ("\nThe question was reworded after they answered it. Do not act on this unless it plainly still fits. "
-                     "If it doesn't, leave the question open and run: " + command(project, "reask", a["id"]))
+            text += ("\nThe question was changed after they answered it. What they answered was:\n" + quoted(a["asked"]) +
+                     "\nDon't act on it. Leave the question open and run: " + command(project.file, "reask", a["id"]) +
+                     "\nOnly if the change leaves their answer beyond doubt, carry it out and add --reworded to the applied command.")
         elif a["reply"] == "explain":
             text += "\nRewrite the question in the file, under the same number, so that it is clear without opening anything else. Don't act on it yet."
         else:
-            text += "\nCarry it out, then run: " + command(project, "applied", a["id"], '"<what was done>"')
+            text += "\nCarry it out, then run: " + command(project.file, "applied", a["id"], "'<what was done>'")
         if parts and size + len(text) > 20000:
-            parts.append("There are %d more: run this again after these." % (len(pending) - len(parts)))
+            parts.append("There are %d more: run this again after these." % (len(pending) - len(told)))
             break
-        project.mark("delivered", a["id"])
         parts.append(text)
+        told.append(a["id"])
         size += len(text)
     if not parts:
-        return "No answers to carry out."
-    return ("The author answered questions from %s, in the Pocket Decisions app. The quoted lines are their own words.\n\n"
-            % project.file + "\n\n".join(parts))
+        return say("No answers to carry out.")
+    say("The author answered questions from %s, in the Pocket Decisions app. The quoted lines after \"Their answer\" and \"Their note\" are their own words.\n\n"
+        % project.file + "\n\n".join(parts))
+    for id in told:  # once it is really out
+        save(project.path("delivered", id), now())
 
 
 # ---------------------------------------------------------------- sessions
 
-def process_start(pid):
-    """When the process started, to tell it from a later one with its number."""
+def stat_of(pid):
+    """What Linux tells of a process: state, parent, group, session, terminal,
+    the terminal's foreground group, ... (from field 3 of man proc_pid_stat)."""
     try:
-        with open("/proc/%d/stat" % pid) as f:
-            return f.read().rsplit(")", 1)[1].split()[19]
+        with open("/proc/%d/stat" % pid, encoding="utf-8", errors="replace") as f:
+            return f.read().rsplit(")", 1)[1].split()
     except (OSError, IndexError):
         return None
+
+
+def words_of(pid, what="cmdline"):
+    try:
+        with open("/proc/%d/%s" % (pid, what), "rb") as f:
+            return os.fsdecode(f.read()).split("\0")
+    except OSError:
+        return []
+
+
+def process_start(pid):
+    """When the process started, to tell it from a later one with its number."""
+    s = stat_of(pid) if pid else None
+    return s and s[19]
 
 
 def claude_process():
     """The Claude Code process this hook belongs to."""
     pid = os.getppid()
     while pid > 1:
-        try:
-            with open("/proc/%d/cmdline" % pid, "rb") as f:
-                words = f.read().decode("utf-8", "replace").split("\0")
-            with open("/proc/%d/stat" % pid) as f:
-                parent = int(f.read().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            break
         # Its own program, or a script run by node; not any path with the word.
-        if any(os.path.basename(w).startswith("claude") or "/claude-code/" in w for w in words[:2]):
+        if any(os.path.basename(w).startswith("claude") or "/claude-code/" in w for w in words_of(pid)[:2]):
             return pid
-        pid = parent
+        s = stat_of(pid)
+        pid = int(s[1]) if s else 0
     return None
 
 
-def session_path(id):
-    return os.path.join(HOME, "sessions", re.sub(r"[^\w-]", "_", id) + ".json")
+def session_path(id, ending=".json"):
+    return os.path.join(HOME, "sessions", re.sub(r"[^\w-]", "_", id) + ending)
 
 
 def alive(session):
-    """Whether it is running; None when that can't be seen from here."""
     if not session or session.get("state") == "ended":
         return False
-    if session.get("host") != socket.gethostname():
-        return None
-    return bool(session.get("pid")) and process_start(session["pid"]) == session.get("pid_start")
+    if session.get("host") == socket.gethostname():
+        return bool(session.get("pid")) and process_start(session["pid"]) == session.get("pid_start")
+    # Of another machine that shares this home: its watcher gives a sign of
+    # life every minute.
+    try:
+        return time.time() - os.stat(session_path(session["id"], ".watcher")).st_mtime < 300
+    except OSError:
+        return False
 
 
 def update_session(data, **changes):
     path = session_path(data["session_id"])
-    old = load(path, {})
-    new = dict(old, **changes)
-    if "host" not in old or data.get("hook_event_name") == "SessionStart":
-        root = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd()
-        pid = claude_process()
-        new.update(id=data["session_id"], dir=root, host=socket.gethostname(), pid=pid,
-                   pid_start=process_start(pid) if pid else None,
-                   zellij=os.environ.get("ZELLIJ_SESSION_NAME"), pane=os.environ.get("ZELLIJ_PANE_ID"))
-        new.setdefault("file", os.path.realpath(os.path.join(root, MAIN)))
-    if new.get("state") != old.get("state"):
-        new["since"] = now()
-    if new != old:
-        save(path, new)
+    with Lock(path):
+        old = load(path, {})
+        new = dict(old, **changes)
+        if "host" not in old or data.get("hook_event_name") == "SessionStart":
+            root = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or os.getcwd()
+            pid = claude_process()
+            new.update(id=data["session_id"], dir=root, host=socket.gethostname(), pid=pid, pid_start=process_start(pid))
+            new.setdefault("file", os.path.join(os.path.realpath(root), MAIN))
+            new.setdefault("state", "working")
+        if new.get("state") != old.get("state"):
+            new["since"] = now()
+        if new != old:
+            save(path, new)
     return new
 
 
@@ -395,15 +569,18 @@ def own_project(session):
     in one folder, that is the one that last wrote the questions file."""
     project = Project(session["file"])
     owner = project.info().get("owner")
-    if owner and owner != session["id"] and alive(load(session_path(owner))) is not False:
-        return None
+    if owner and owner != session["id"]:
+        other = load(session_path(owner)) or {}
+        same = all(other.get(k) == session.get(k) for k in ("host", "pid", "pid_start"))  # it went on as this one
+        if alive(other) and not same:
+            return None
     project.register(owner=session["id"])
     return project
 
 
 # ------------------------------------------------------------------- hooks
 
-ABOUT = """Questions for the author of this project go in %(file)s, which they read and answer on their phone. Ask there whatever needs their decision, one decision per question, and go on with what doesn't depend on it. The layout:
+ABOUT = """%(first)sQuestions for the author of this project go in %(file)s, which they read and answer on their phone. Ask there whatever needs their decision, one decision per question, and go on with what doesn't depend on it. The layout:
 
 ---
 format: 1
@@ -432,9 +609,14 @@ Leave out the options for an open question; the recommendation is always there. 
 %(command)s withdraw Q1 "<why it no longer matters>\""""
 
 
+OTHER = """Another session in this folder keeps %s: leave that file to it, and use one of your own, with a short word for what you work on in place of <topic>, also as 'topic:' in its top part.
+
+"""
+
+
 def context(event, text):
     if text:
-        print(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
+        say(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": clean(text)}}))
 
 
 def complaint(project, problems):
@@ -445,40 +627,52 @@ def complaint(project, problems):
     return "\n".join(lines)
 
 
-def introduction(data, project):
+def introduction(data, session, project):
     """The layout and the commands, for a session that doesn't know them: a
     new one, or one that was running when the hooks were added."""
-    if update_session(data).get("introduced"):
+    if session.get("introduced"):
         return ""
     update_session(data, introduced=True)
-    return ABOUT % {"file": project.file, "decided": os.path.basename(project.decided_file), "command": command(project)}
+    file = project.file if project else os.path.join(os.path.dirname(session["file"]), "QUESTION_TO_AUTHOR.<topic>.md")
+    return ABOUT % {"first": "" if project else OTHER % session["file"], "file": file, "command": command(file),
+                    "decided": os.path.basename(file).replace("QUESTION_TO_AUTHOR", "QUESTIONS_DECIDED")}
 
 
 def on_start(data):
-    session = update_session(data, state="idle", introduced=False)
+    source = data.get("source")
+    # Compacting may happen in the middle of a turn.
+    session = update_session(data, introduced=False, **({} if source == "compact" else {"state": "idle"}))
     project = own_project(session)
-    if not project:
-        return
-    context("SessionStart", introduction(data, project))
-    for a in project.open_answers():
-        # A new session knows nothing of what an earlier one was told.
-        if not a["delivered"] or data.get("source") in ("startup", "clear"):
-            project.unmark("delivered", a["id"])
-            project.unmark("typed", a["id"])
+    texts = [introduction(data, session, project)]
+    waiting = project.open_answers() if project else []
+    if source in ("startup", "clear"):
+        for a in waiting:  # it knows nothing of what an earlier one was told
+            remove(project.path("typed", a["id"]))
+            remove(project.path("delivered", a["id"]))
+    elif any(a["delivered"] for a in waiting):
+        texts.append("Some answers you have read are not carried out yet. To see them again: " + command(project.file, "answers"))
+    context("SessionStart", "\n\n".join(texts))
+    folder = os.path.join(HOME, "sessions")
+    for name in os.listdir(folder):  # those of over a month ago
+        path = os.path.join(folder, name)
+        try:
+            if time.time() - os.stat(path).st_mtime > 30 * 86400 and not alive(load(os.path.splitext(path)[0] + ".json")):
+                remove(path)
+        except OSError:
+            pass
 
 
 def on_prompt(data):
-    project = own_project(update_session(data, state="working"))
-    if project:
-        context("UserPromptSubmit", introduction(data, project))
+    session = update_session(data, state="working")
+    context("UserPromptSubmit", introduction(data, session, own_project(session)))
 
 
 def on_edit(data):
     path = (data.get("tool_input") or {}).get("file_path") or ""
-    if not NAME.match(os.path.basename(path)):
+    if not NAME.fullmatch(os.path.basename(path)):
         return
-    session = update_session(data, file=os.path.realpath(path))
     project = Project(path)
+    session = update_session(data, file=project.file)
     project.register(owner=session["id"])
     _, questions, problems = project.questions()
     project.remember(questions)
@@ -496,47 +690,116 @@ def on_stop(data):
         mark = hashlib.sha256(json.dumps(problems).encode()).hexdigest()
         if problems and project.info().get("told") != mark:
             project.register(told=mark)
-            print(json.dumps({"decision": "block", "reason": "\n\n".join(filter(None, [complaint(project, problems), introduction(data, project)]))}))
+            text = [complaint(project, problems), introduction(data, session, project)]
+            say(json.dumps({"decision": "block", "reason": clean("\n\n".join(filter(None, text)))}))
             return
     update_session(data, state="idle")
 
 
-class LeftThere(Exception):
-    """What was typed is still at the prompt, not sent."""
+def on_end(data):
+    if os.path.exists(session_path(data["session_id"])):
+        update_session(data, state="ended")
 
+
+# ------------------------------------------------- typing into the session
 
 class Pane:
-    """The zellij pane a session runs in."""
+    """The zellij pane that Claude, process [claude], shows itself in.
 
-    def __init__(self, session):
-        self.session = session
+    The names in the environment don't settle which that is: a session can be
+    renamed and its name taken by another, and what runs in tmux or in the
+    background has them too. So it is found from the process: up to the zellij
+    server it runs under, and the pane that server started."""
+
+    def __init__(self, claude):
+        self.claude = claude
+        me = stat_of(claude)
+        if not me:
+            raise Trouble("Claude is gone")
+        child, server = claude, None
+        while not server:
+            s = stat_of(child)
+            parent = int(s[1]) if s else 0
+            if parent <= 1:
+                raise Trouble("this session is not in a zellij pane; mention your answers there")
+            words = words_of(parent)
+            for i, w in enumerate(words[:3]):
+                if os.path.basename(w) == "zellij" and words[i + 1:i + 2] == ["--server"]:
+                    server, self.zellij, path = parent, w, words[i + 2]
+            if not server:
+                child = parent
+        self.env = dict(w.split("=", 1) for w in words_of(child, "environ") if "=" in w)
+        self.id = self.env.get("ZELLIJ_PANE_ID")
+        if not self.id or stat_of(child)[4] != me[4]:
+            raise Trouble("this session is in a terminal of its own inside the zellij pane; mention your answers there")
+        name = self.socket_of(server, path)
+        # Newer versions name the socket by an id, and find a pane's own
+        # session by it, whatever it is called now; older by the name.
+        self.to = [] if name == self.env.get("ZELLIJ_SESSION_ID") else ["--session", name]
+        self.session = self.env.get("ZELLIJ_SESSION_NAME") if not self.to else name
+        if not os.path.isabs(self.zellij) or not os.path.exists(self.zellij):
+            self.zellij = shutil.which("zellij", path=self.env.get("PATH")) or "zellij"
+
+    @staticmethod
+    def socket_of(server, path):
+        folder = os.path.dirname(path)
+        others = [os.path.join(folder, n) for n in sorted(os.listdir(folder))]
+        for path in [path] + others:
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(1)
+                    s.connect(path)
+                    if struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0] == server:
+                        return os.path.basename(path)
+            except OSError:
+                pass
+        raise Trouble("zellij doesn't answer")
+
+    def in_front(self):
+        """Whether Claude has the pane's terminal: not stopped with Ctrl+Z,
+        nor in the background."""
+        s = stat_of(self.claude)
+        return bool(s) and s[0] not in "TtZX" and s[2] == s[5]
 
     def action(self, *words):
-        r = subprocess.run(["zellij", "--session", self.session["zellij"], "action"] + list(words), stdin=subprocess.DEVNULL,
+        r = subprocess.run([self.zellij] + self.to + ["action"] + list(words), env=self.env, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
         if r.returncode:
-            raise OSError("zellij action %s: %s" % (words[0], r.stderr.decode("utf-8", "replace").strip()[:200]))
+            raise Trouble("zellij %s: %s" % (words[0], short(r.stderr.decode("utf-8", "replace"), 200)))
         return r.stdout.decode("utf-8", "replace")
 
     def screen(self):
-        return self.action("dump-screen", "--ansi", "--pane-id", self.session["pane"])
+        return self.action("dump-screen", "--ansi", "--pane-id", self.id)
 
-    def type(self, text):
-        """Types [text], and Enter once it is what stands at the prompt."""
-        self.action("paste", "--pane-id", self.session["pane"], text)
-        wanted = "".join(text.split())
+    def prompt(self):
+        return prompt(self.screen()) if self.in_front() else None
+
+    def paste(self, text):
+        self.action("paste", "--pane-id", self.id, text)
+
+    def enter(self, text):
+        """Presses Enter once [text], and nothing else, is at the prompt."""
         for _ in range(20):
+            if self.prompt() == squeezed(text):
+                return self.action("send-keys", "--pane-id", self.id, "Enter")
             time.sleep(0.15)
-            if prompt(self.screen()) == wanted:
-                self.action("send-keys", "--pane-id", self.session["pane"], "Enter")
-                return
-        raise LeftThere("typed into the session, but something else is at the prompt; Enter not pressed")
+        raise Trouble("typed into the session, but something else is at the prompt too; Enter not pressed")
+
+    def tab(self):
+        for pane in json.loads(self.action("list-panes", "--tab", "--json")):
+            if not pane.get("is_plugin") and str(pane.get("id")) == self.id:
+                return pane.get("tab_name")
+
+
+def squeezed(text):
+    return "".join(text.split())
 
 
 def prompt(screen):
     """What is written at Claude Code's prompt, without spaces (it wraps at the
-    edge); None when there is no prompt, as while it shows a dialog. The prompt
-    is what is between the last two ruled lines. Faint text is a suggestion."""
+    edge); None when it isn't waiting there, as while it works or shows a
+    dialog. The prompt is what is between the last two ruled lines. Faint text
+    is a suggestion."""
     lines = []
     for line in screen.splitlines():
         text, faint = "", False
@@ -551,78 +814,108 @@ def prompt(screen):
                 text += piece
         lines.append(text.strip())
     rules = [i for i, line in enumerate(lines) if line.startswith("\u2500" * 10)]
-    if len(rules) < 2 or not lines[rules[-2] + 1:rules[-1]] or not lines[rules[-2] + 1].startswith("\u276f"):
+    if len(rules) < 2:
         return None
-    return "".join("".join(lines[rules[-2] + 1:rules[-1]])[1:].split())
+    top, bottom = rules[-2:]
+    if not lines[top + 1].startswith("\u276f") or "esc to i" in " ".join(lines[max(top - 2, 0):top] + lines[bottom:]):
+        return None
+    return squeezed("".join(lines[top + 1:bottom])[1:])
 
 
-def new_answers(project):
-    return [a for a in project.open_answers() if not a["typed"] and not a["delivered"]]
+def untold(project):
+    """The answers Claude should be told of now. One it was told of and hasn't
+    read is due again after a while."""
+    again = float(os.environ.get("POCKET_DECISIONS_AGAIN") or 60)
+    return [a for a in project.open_answers() if not a["delivered"]
+            and (not a["typed"].get("sent") or time.time() - a["typed"]["sent"] > again)]
 
 
-def announce(session, project):
-    """Has Claude read the new answers, by typing that into its session, if the
-    prompt is empty: not after a draft, nor into a dialog, where Enter would
+def announce(project, pane, new):
+    """Has Claude read the new answers, by typing that into its session: only
+    at an empty prompt, not after a draft, nor into a dialog, where Enter would
     say yes to something."""
-    pane = Pane(session)
-    if prompt(pane.screen()) != "":
+    at = pane.prompt()
+    if at is None:
         return
-    new = new_answers(project)
-    names = [a["question"] for a in new]
-    names = ", ".join(names[:-1]) + (" and " if names[:-1] else "") + names[-1]
-    for a in new:
-        project.mark("typed", a["id"])
-    try:
-        pane.type("I answered %s in Pocket Decisions. Read my answers and carry them out: %s" % (names, command(project, "answers")))
-    except LeftThere:
-        raise  # not to be typed again
-    except Exception:
+    line = next((a["typed"]["line"] for a in new if a["typed"].get("line") and not a["typed"].get("sent")
+                 and squeezed(a["typed"]["line"]) == at), None)
+    if line:  # typed before, but not sent
+        new = [a for a in new if a["typed"].get("line") == line]
+    elif at:
+        return
+    else:
+        new = [a for a in new if a["typed"].get("tries", 0) < 3]
+        if not new:
+            raise Trouble("Claude was told of your answer three times and hasn't read it; have a look at the session")
+        names = [a["question"] for a in new]
+        names = ", ".join(names[:-1]) + (" and " if names[:-1] else "") + names[-1]
+        line = "I answered %s in Pocket Decisions. Read my answers and carry them out: %s" % (names, command(project.file, "answers"))
+        if not line.isprintable():
+            raise Trouble("the folder's name has characters that can't be typed")
+        pane.paste(line)
         for a in new:
-            project.unmark("typed", a["id"])
-        raise
+            a["typed"] = {"line": line, "tries": a["typed"].get("tries", 0) + 1}
+            save(project.path("typed", a["id"]), a["typed"])
+    pane.enter(line)
+    for a in new:
+        save(project.path("typed", a["id"]), dict(a["typed"], sent=time.time()))
 
 
 def on_wait(data):
     """Runs in the background from the end of a turn (or the start of the
     session), and tells Claude of new answers when it is idle."""
+    claude = claude_process()
     # In a file of its own: the stop hook, running at the same moment, writes
     # the session's.
-    mine = session_path(data["session_id"])[:-len(".json")] + ".watcher"
+    mine = session_path(data["session_id"], ".watcher")
     me = "%d %s" % (os.getpid(), now())
     replace(mine, me)
     pause = float(os.environ.get("POCKET_DECISIONS_PAUSE") or 5)
-    before, still = None, 0
+    before, still, sign = None, 0, 0
     while True:
         time.sleep(pause)
-        session = load(session_path(data["session_id"]), {})
-        if read(mine) != me or alive(session) is not True:
+        session = load(session_path(data["session_id"])) or {}
+        if not claude or read(mine) != me or session.get("pid") != claude or not alive(session):
             return  # a later turn's took over, or Claude is gone
-        if not session.get("zellij") or not session.get("pane"):
-            continue  # nowhere to type; it may be resumed in zellij
+        project = None
         try:
+            if time.time() - sign > 60:
+                sign = time.time()
+                os.utime(mine)
+                where(data["session_id"], claude)
             project = own_project(session)
-            if not project or not new_answers(project):
+            new = untold(project) if project else []
+            if not new:
                 before = None
+                if project and not any(not a["delivered"] for a in project.open_answers()):
+                    project.register(trouble=None)
                 continue
+            pane = Pane(claude)
             if session.get("state") != "idle":
                 # A turn the author interrupted doesn't end with a stop hook.
                 # While Claude works, its screen keeps changing.
-                screen = Pane(session).screen()
+                screen = pane.screen()
                 still = still + 1 if screen == before else 0
                 before = screen
                 if still < 4:
                     continue
-            announce(session, project)
-            project.register(trouble=None)
-        except Exception as e:  # zellij may answer the next time
-            if project.info().get("trouble") != str(e):
+            announce(project, pane, new)
+            if any(load(project.path("typed", a["id"]), {}).get("sent") for a in new):
+                project.register(trouble=None)
+        except Exception as e:  # it may work the next time
+            if project and project.info().get("trouble") != str(e):
                 project.register(trouble=str(e))
                 log("wait", e)
 
 
-def on_end(data):
-    if os.path.exists(session_path(data["session_id"])):
-        update_session(data, state="ended")
+def where(id, claude):
+    """Notes where the session shows itself, for the overview."""
+    try:
+        pane = Pane(claude)
+        place = {"zellij": pane.session, "tab": pane.tab()}
+    except (Trouble, OSError, ValueError, subprocess.SubprocessError):
+        place = {}
+    save(session_path(id, ".where"), place)
 
 
 HOOKS = {"start": on_start, "prompt": on_prompt, "edit": on_edit, "stop": on_stop, "wait": on_wait, "end": on_end}
@@ -630,8 +923,8 @@ HOOKS = {"start": on_start, "prompt": on_prompt, "edit": on_edit, "stop": on_sto
 
 def log(name, e):
     try:
-        os.makedirs(HOME, mode=0o700, exist_ok=True)
-        with open(os.path.join(HOME, "errors.log"), "a") as f:
+        private()
+        with open(os.path.join(HOME, "errors.log"), "a", encoding="utf-8", errors="replace") as f:
             f.write("%s hook %s: %s: %s\n" % (now(), name, type(e).__name__, e))
     except OSError:
         pass
@@ -642,70 +935,64 @@ def hook(name):
     try:
         if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "cli") != "cli":
             return  # claude -p and the like: nobody to answer to
-        HOOKS[name](json.load(sys.stdin))
+        HOOKS[name](heard())
     except Exception as e:
         log(name, e)
 
 
 # ----------------------------------------------------------------- the app
 
-def tab_of(session):
-    """The name of the zellij tab the session is in, if zellij says."""
-    if not session.get("zellij") or not session.get("pane"):
+def shown(q):
+    return {k: v for k, v in q.items() if k not in ("line", "end")}
+
+
+def summary(project, sessions):
+    info, exists = project.info(), os.path.lexists(project.file)
+    running = [s for s in sessions if alive(s)]
+    if not running and not exists and not load(project.path("known.json")):
         return None
+    result = {"key": project.key, "file": project.file, "name": os.path.basename(os.path.dirname(project.file)),
+              "questions": [], "recent": [], "problems": [], "trouble": info.get("trouble"), "session": None}
+    if sessions:
+        s = max(running or sessions, key=lambda s: (s["id"] == info.get("owner"), s.get("since", "")))
+        place = load(session_path(s["id"], ".where"), {})
+        result["session"] = {"host": s.get("host"), "dir": s.get("dir"), "zellij": place.get("zellij"), "tab": place.get("tab"),
+                             "running": alive(s), "state": s.get("state"), "since": s.get("since")}
     try:
-        out = subprocess.run(["zellij", "--session", session["zellij"], "action", "list-panes", "--tab", "--json"],
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, timeout=2).stdout
-        for pane in json.loads(out.decode("utf-8", "replace")):
-            if not pane.get("is_plugin") and str(pane.get("id")) == session["pane"]:
-                return pane.get("tab_name")
-    except (OSError, ValueError, subprocess.SubprocessError):
-        pass
-    return None
+        head, questions, problems = project.questions()
+        result.update(name=head.get("project") or result["name"], topic=head.get("topic"), now=head.get("now"),
+                      changed=int(os.stat(project.file).st_mtime) if exists else None, problems=[m for _, m in sorted(problems)])
+        everything = project.answers(questions)
+        standing = {a["question"]: a for a in everything if not a["closed"]}
+        for q in questions:
+            a = standing.get(q["id"])
+            q["answer"] = a and dict({k: a[k] for k in ("id", "reply", "note", "at", "delivered", "stands")}, typed=bool(a["typed"].get("sent")))
+        result["questions"] = [shown(q) for q in questions]
+        recent = [dict({k: a[k] for k in ("id", "question", "title", "reply", "note")}, **a["closed"]) for a in everything if a["closed"]]
+        result["recent"] = sorted(recent, key=lambda r: r["at"])[-20:]
+    except (Trouble, OSError, ValueError, KeyError) as e:
+        # One odd file must not hide the other projects.
+        result["problems"] = [str(e) or type(e).__name__]
+    return result
 
 
 def overview(_):
+    def listed(folder):
+        try:
+            return sorted(os.listdir(os.path.join(HOME, folder)))
+        except OSError:
+            return []
     sessions = {}
-    try:
-        names = os.listdir(os.path.join(HOME, "sessions"))
-    except OSError:
-        names = []
-    for name in names:
+    for name in listed("sessions"):
         s = load(os.path.join(HOME, "sessions", name)) if name.endswith(".json") else None
         if s and s.get("file"):
             sessions.setdefault(s["file"], []).append(s)
     projects = []
-    for file in sorted(sessions):
-        project = Project(file)
-        running = [s for s in sessions[file] if alive(s) is not False]
-        exists = os.path.exists(file)
-        if not exists and not running:
-            continue
-        owner = project.info().get("owner")
-        ranked = sorted(running or sessions[file], key=lambda s: (s["id"] == owner, s.get("since", "")))
-        s = ranked[-1]
-        head, questions, problems = project.questions()
-        open_answers = {a["question"]: a for a in project.open_answers(questions)}
-        for q in questions:
-            a = open_answers.get(q["id"])
-            q["answer"] = a and {k: a[k] for k in ("id", "reply", "note", "at", "typed", "delivered", "stands")}
-            q.pop("line"), q.pop("end")
-        recent = []
-        for a in project.answers():
-            closed = project.closed(a["id"])
-            if closed:
-                recent.append({"id": a["id"], "question": a["question"], "title": a.get("title", ""), "reply": a["reply"],
-                               "note": a["note"], "how": closed["how"], "what": closed["what"], "at": closed["at"]})
-        recent.sort(key=lambda r: r["at"])
-        projects.append({
-            "key": project.key, "file": file, "name": head.get("project") or os.path.basename(os.path.dirname(file)),
-            "topic": head.get("topic"), "now": head.get("now"),
-            "changed": int(os.stat(file).st_mtime) if exists else None,
-            "trouble": project.info().get("trouble"), "questions": questions, "problems": [m for _, m in sorted(problems)], "recent": recent[-20:],
-            "session": {"host": s.get("host"), "dir": s.get("dir"), "zellij": s.get("zellij"), "pane": s.get("pane"),
-                        "tab": tab_of(s) if alive(s) else None, "running": alive(s), "state": s.get("state"), "since": s.get("since")},
-        })
-    return {"host": socket.gethostname(), "time": now(), "projects": projects}
+    for key in listed("projects"):
+        project = Project.by_key(key)
+        if project:
+            projects.append(summary(project, sessions.get(project.file, [])))
+    return {"host": socket.gethostname(), "time": now(), "projects": sorted(filter(None, projects), key=lambda p: p["file"])}
 
 
 def answer(request):
@@ -713,7 +1000,7 @@ def answer(request):
     if not project:
         return {"error": "no such project"}
     a = {k: request.get(k, "") for k in ("id", "question", "wording", "reply", "note", "at")}
-    if not all(isinstance(v, str) for v in a.values()) or not ID.match(a["id"]) or a["reply"] not in REPLIES:
+    if not all(isinstance(v, str) for v in a.values()) or not ID.fullmatch(a["id"]) or a["reply"] not in REPLIES:
         return {"error": "not a valid answer"}
     a["note"] = a["note"].strip()
     if a["reply"] == "custom" and not a["note"]:
@@ -725,13 +1012,20 @@ def answer(request):
     if before:  # sent again: the reply to the first time got lost
         same = all(before.get(k) == a[k] for k in a)
         return {"result": "stored"} if same else {"error": "that id is of another answer"}
-    q = next((q for q in project.questions()[1] if q["id"] == a["question"]), None)
+    text = read(project.file)
+    _, questions, problems = project.questions()
+    q = next((q for q in questions if q["id"] == a["question"]), None)
     if q is None:
-        return {"result": "closed"}
+        if a["question"] in project.decided():
+            return {"result": "closed"}
+        return {"error": "%s is not in the questions file at this moment; try again later" % a["question"]}
+    if q.get("stuck"):
+        return {"error": "%s can't be answered yet: %s. Claude is asked to mend that." % (q["id"], q["stuck"])}
     if q["wording"] != a["wording"]:
-        q.pop("line"), q.pop("end")
-        return {"result": "changed", "question": q}
-    save(path, dict(a, title=q["title"], received=time.time()))
+        return {"result": "changed", "question": shown(q)}
+    # With what was asked: the file may say something else by the time Claude
+    # reads the answer.
+    save(path, dict(a, title=q["title"], recommendation=q["recommendation"], asked=block_of(text, q), received=time.time()))
     return {"result": "stored"}
 
 
@@ -739,11 +1033,13 @@ def app():
     """One request from the app on stdin, one reply on stdout. The app's SSH
     key can be limited to this command."""
     try:
-        request = json.load(sys.stdin)
+        request = heard()
         reply = {"list": overview, "answer": answer}[request["op"]](request)
+    except Trouble as e:
+        reply = {"error": str(e)}
     except (ValueError, KeyError, TypeError) as e:
         reply = {"error": "not a valid request: %s" % type(e).__name__}
-    print(json.dumps(dict(reply, version=1), ensure_ascii=True))
+    say(json.dumps(clean(dict(reply, version=1))))
 
 
 # --------------------------------------------------------- run by Claude
@@ -753,70 +1049,81 @@ def find_project(file):
         return Project(file)
     folder = os.getcwd()
     while True:
-        found = [n for n in os.listdir(folder) if NAME.match(n)]
+        found = [n for n in os.listdir(folder) if NAME.fullmatch(n)]
         if len(found) == 1:
             return Project(os.path.join(folder, found[0]))
         if found:
-            sys.exit("Several questions files here, say which with --file: " + ", ".join(sorted(found)))
+            raise Trouble("Several questions files here, say which with --file: " + ", ".join(sorted(found)))
         if folder == os.path.dirname(folder):
-            sys.exit("No %s here or above." % MAIN)
+            raise Trouble("No %s here or above." % MAIN)
         folder = os.path.dirname(folder)
 
 
 def check(project):
     _, questions, problems = project.questions()
     for n, message in sorted(problems):
-        print("line %d: %s" % (n, message))
-    print("%d open question%s, %s." % (len(questions), "" if len(questions) == 1 else "s", "with problems" if problems else "no problems"))
+        say("line %d: %s" % (n, message))
+    say("%d open question%s, %s." % (len(questions), "" if len(questions) == 1 else "s", "with problems" if problems else "no problems"))
     sys.exit(bool(problems))
 
 
-def applied(project, which, what, said=None):
-    if not what.strip():
-        sys.exit("Say what was done.")
-    if ID.match(which) and not re.match(r"[qQ]\d+$", which):
-        a = load(project.path("answers", which + ".json"))
-        if not a:
-            sys.exit("No answer %s." % which)
-        newest = next((b for b in project.answers() if b["question"] == a["question"]), a)
-        if newest["id"] != a["id"] and not project.closed(newest["id"]):
-            sys.exit("The author has since answered %s again: see the answers command." % a["question"])
-        id, words = a["question"], {"agree": "Agreed with the recommendation.", "explain": "", "custom": ""}[a["reply"]]
-        if a["reply"] == "explain":
-            sys.exit("They asked for an explanation: rewrite %s instead." % id)
-        words = "\n\n".join(filter(None, [words, a["note"]]))
+def in_words(a):
+    """The answer, for the file of decided questions."""
+    words = quoted("\n\n".join(filter(None, ["Agreed with the recommendation: " + a["recommendation"] if a["reply"] == "agree" else "", a["note"]])))
+    if a["stands"] == "changed":
+        words += "\n\nThis was their answer before the question was reworded. It said:\n\n" + quoted(a["asked"])
+    return words
+
+
+def applied(project, which, what, said=None, reworded=False):
+    what = " ".join(what.split())
+    if not what:
+        raise Trouble("Say what was done.")
+    everything = project.answers(readable(project))
+    if re.fullmatch(r"[qQ]\d+", which):
+        id, a = which.upper(), next((a for a in everything if a["question"] == which.upper() and not a["closed"]), None)
+        if said is None or not said.strip():
+            raise Trouble('Give the id of the author\'s answer (see the answers command), or their words: applied %s --said "..." "what was done".' % id)
+        if a and not a["delivered"]:
+            raise Trouble("The author also answered %s in the app: read that first, with the answers command." % id)
+        words = quoted(said)
+        if a and a["reply"] != "explain":
+            words += "\n\nBefore, in the app:\n\n" + in_words(a)
     else:
-        id, a = which.upper(), next((a for a in project.open_answers() if a["question"] == which.upper()), None)
-        if a and said is None:
-            sys.exit("Give the id of the answer: %s." % a["id"])
-        if said is None:
-            sys.exit('Give the author\'s words: applied %s --said "..." "what was done".' % id)
-        words = said
-    ending = "**Answer** (%s):\n\n%s\n\n**Done:** %s" % (now()[:10], quoted(words), what.strip())
-    q = project.take_out(id, ending)
+        a = load(project.path("answers", which + ".json")) if ID.fullmatch(which) else None
+        if not a:
+            raise Trouble("No answer %s." % which)
+        id = a["question"]
+        newest = next(b for b in everything if b["question"] == id)
+        if newest["id"] != a["id"]:
+            raise Trouble("The author has since answered %s again: see the answers command." % id)
+        a = newest
+        if a["reply"] == "explain":
+            raise Trouble("They asked for an explanation: rewrite %s instead." % id)
+        if a["stands"] == "changed" and not reworded and not a["closed"]:
+            raise Trouble("%s was changed after they answered it. See the answers command." % id)
+        words = in_words(a)
+    q = project.take_out(id, "**Answer** (%s):\n\n%s\n\n**Done:** %s" % (now()[:10], words, what))
     if a:
-        project.close(a["id"], "applied", what.strip())
-    print("%s closed." % id if q else "%s was already closed." % id)
+        project.close(a["id"], "applied", what)
+    say("%s closed." % id if q else "%s was already closed." % id)
 
 
 def withdraw(project, id, why):
-    id = id.upper()
-    if not why.strip():
-        sys.exit("Say why.")
-    if not project.take_out(id, "**Withdrawn** (%s): %s" % (now()[:10], why.strip())):
-        sys.exit("No open question %s." % id)
-    for a in project.open_answers():
-        if a["question"] == id:
-            print("Note: the author had answered it (%s). Read that with the answers command." % a["id"])
-    print("%s withdrawn." % id)
+    id, why = id.upper(), " ".join(why.split())
+    if not why:
+        raise Trouble("Say why.")
+    if any(a["question"] == id and not a["delivered"] for a in project.open_answers(readable(project))):
+        raise Trouble("The author has answered %s: read that first, with the answers command." % id)
+    say("%s withdrawn." % id if project.take_out(id, "**Withdrawn** (%s): %s" % (now()[:10], why)) else "%s was already closed." % id)
 
 
 def reask(project, id):
-    a = load(project.path("answers", id + ".json")) if ID.match(id) else None
+    a = load(project.path("answers", id + ".json")) if ID.fullmatch(id) else None
     if not a:
-        sys.exit("No answer %s." % id)
+        raise Trouble("No answer %s." % id)
     project.close(id, "asked-again")
-    print("%s stays open, to be answered again." % a["question"])
+    say("%s stays open, to be answered again." % a["question"])
 
 
 # ----------------------------------------------------------------- install
@@ -847,13 +1154,13 @@ def with_hooks(settings, install, allow=False):
     if install:
         for event, matcher, name, more in ENTRIES:
             group = {"matcher": matcher} if matcher else {}
-            group["hooks"] = [dict({"type": "command", "command": '"%s" hook %s' % (SELF, name)}, **more)]
+            group["hooks"] = [dict({"type": "command", "command": "%s hook %s" % (shlex.quote(SELF), name)}, **more)]
             hooks.setdefault(event, []).append(group)
     if hooks:
         settings["hooks"] = hooks
     else:
         settings.pop("hooks", None)
-    rule = 'Bash("%s" *)' % SELF
+    rule = "Bash(%s *)" % shlex.quote(ANSWERS)
     allowed = settings.get("permissions", {}).get("allow", [])
     if install and allow and rule not in allowed:
         settings.setdefault("permissions", {}).setdefault("allow", []).append(rule)
@@ -866,6 +1173,20 @@ def with_hooks(settings, install, allow=False):
     return settings
 
 
+def keep_out_of_git(path):
+    """The settings have paths of this machine in them."""
+    folder = os.path.dirname(os.path.dirname(path))
+    git = lambda *words: subprocess.run(["git", "-C", folder] + list(words), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    try:
+        if git("check-ignore", "-q", path).returncode != 1:
+            return
+        exclude = os.path.join(folder, os.fsdecode(git("rev-parse", "--git-path", "info/exclude").stdout.rstrip(b"\n")))
+    except OSError:
+        return
+    replace(exclude, ((read(exclude) or "").rstrip() + "\n**/.claude/settings.local.json\n").lstrip())
+    say("Git here is told to leave out .claude/settings.local.json (in %s)." % exclude)
+
+
 def install(yes, on=True, allow=False, only=None):
     import difflib
     if only:
@@ -874,7 +1195,10 @@ def install(yes, on=True, allow=False, only=None):
         path = os.path.join(os.path.realpath(only), ".claude", "settings.local.json")
     else:
         path = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json")
-    old = read(path)
+    try:
+        old = read(path)
+    except Trouble as e:
+        sys.exit("%s; nothing changed." % e)
     try:
         settings = json.loads(old) if old and old.strip() else {}
         new = with_hooks(settings, on, allow)
@@ -882,75 +1206,79 @@ def install(yes, on=True, allow=False, only=None):
         sys.exit("%s is not laid out as expected; nothing changed." % path)
     text = json.dumps(new, ensure_ascii=False, indent=2) + "\n"
     if new == settings:
-        print("%s needs no change." % path)
+        say("%s needs no change." % path)
     else:
-        print("The change to %s:\n" % path)
-        print("".join(difflib.unified_diff((old or "").splitlines(True), text.splitlines(True), "now", "then")))
+        say("The change to %s:\n" % path)
+        say("".join(difflib.unified_diff((old or "").splitlines(True), text.splitlines(True), "now", "then")))
         if not yes:
-            print("Nothing changed yet. To do it, run this again with --yes.")
+            say("Nothing changed yet. To do it, run this again with --yes.")
             return
     if on and yes:
         source = read(os.path.abspath(__file__))
         python = "/usr/bin/python3" if os.path.exists("/usr/bin/python3") else sys.executable
-        replace(SELF, "#!%s\n" % python + source.split("\n", 1)[1])
+        replace(SELF, "#!%s -I\n" % python + source.split("\n", 1)[1])
         os.chmod(SELF, 0o700)
+        if not os.path.islink(ANSWERS):
+            os.symlink(os.path.basename(SELF), ANSWERS)
+        if only:
+            keep_out_of_git(path)
     if new != settings:
         if old is not None:
             replace(os.path.join(HOME, "settings-before", "%s-%d.json" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid())), old)
         replace(path, text)
-        print("Done." + (" Running sessions join in at their next turn." if on else " Your answers are still in %s." % HOME))
+        say("Done." + (" Running sessions join in at their next turn." if on else " Your answers are still in %s." % HOME))
 
 
 USAGE = """usage: pocket-decisions [--file FILE] COMMAND
   check                             look for mistakes in the questions file
   answers                           the author's answers still to be carried out
   applied ID "what was done"        close a question after carrying out its answer
+          [--reworded]              though the question was changed since
   applied Q1 --said "words" "what"  the same, when they answered in the session
   withdraw Q1 "why"                 close a question that no longer matters
-  reask ID                          drop an answer that no longer fits its question
+  reask ID                          drop an answer that no longer fits its question"""
+MORE = """
   install [--only DIR] [--allow] [--yes]
                                     add the hooks to Claude Code's settings, for all
                                     projects or that in DIR; without --yes it only
-                                    shows the change. --allow also lets Claude run
-                                    this helper without asking you
+                                    shows the change. --allow also lets Claude use
+                                    the commands above without asking you
   uninstall [--only DIR] [--yes]    take all of that out again
   app                               a request from the phone, on stdin"""
 
 
 def main(args):
-    file = said = None
-    if args[:1] == ["--file"] and len(args) > 1:
-        file, args = args[1], args[2:]
-    name, args = (args[0], args[1:]) if args else ("", [])
-    if "--said" in args and args.index("--said") + 1 < len(args):
-        i = args.index("--said")
-        said = args[i + 1]
-        del args[i:i + 2]
-    only = None
-    if name in ("install", "uninstall") and "--only" in args and args.index("--only") + 1 < len(args):
-        i = args.index("--only")
-        only = args[i + 1]
-        del args[i:i + 2]
-    if name == "hook" and len(args) == 1 and args[0] in HOOKS:
-        hook(args[0])
-    elif name == "app" and not args:
-        app()
-    elif name == "install" and set(args) <= {"--yes", "--allow"}:
-        install("--yes" in args, allow="--allow" in args, only=only)
-    elif name == "uninstall" and args in ([], ["--yes"]):
-        install(bool(args), on=False, only=only)
-    elif name == "check" and not args:
-        check(find_project(file))
-    elif name == "answers" and not args:
-        print(answers(find_project(file)))
-    elif name == "applied" and len(args) == 2:
-        applied(find_project(file), args[0], args[1], said)
-    elif name == "withdraw" and len(args) == 2:
-        withdraw(find_project(file), *args)
-    elif name == "reask" and len(args) == 1:
-        reask(find_project(file), args[0])
-    else:
-        sys.exit(USAGE)
+    # Whatever the locale is, they are UTF-8.
+    args = [os.fsencode(a).decode("utf-8", "replace") for a in args]
+    everything = os.path.basename(sys.argv[0]) != os.path.basename(ANSWERS)
+
+    def option(name):
+        if name in args and args.index(name) + 1 < len(args):
+            i = args.index(name)
+            value = args[i + 1]
+            del args[i:i + 2]
+            return value
+    file = option("--file") if args[:1] == ["--file"] else None
+    name = args.pop(0) if args else ""
+    if everything and name == "hook" and len(args) == 1 and args[0] in HOOKS:
+        return hook(args[0])
+    if everything and name == "app" and not args:
+        return app()
+    if everything and name in ("install", "uninstall"):
+        only = option("--only")
+        if set(args) <= ({"--yes", "--allow"} if name == "install" else {"--yes"}):
+            return install("--yes" in args, name == "install", "--allow" in args, only)
+    said = option("--said") if name == "applied" else None
+    reworded = name == "applied" and "--reworded" in args
+    if reworded:
+        args.remove("--reworded")
+    todo = {"check": (check, 0), "answers": (answers, 0), "applied": (applied, 2), "withdraw": (withdraw, 2), "reask": (reask, 1)}.get(name)
+    if not todo or len(args) != todo[1]:
+        sys.exit(USAGE + (MORE if everything else ""))
+    try:
+        todo[0](find_project(file), *args, **({"said": said, "reworded": reworded} if name == "applied" else {}))
+    except Trouble as e:
+        sys.exit(str(e))
 
 
 if __name__ == "__main__":

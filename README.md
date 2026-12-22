@@ -9,7 +9,7 @@ Early work: the part for your machines can be tried, the app is still to come.
 
 ## How an answer gets to Claude
 
-The app stores it on the machine, over SSH. The helper then types one line into the session's zellij pane, asking Claude to read it: only while Claude is idle, at an empty prompt, never after something you are writing or into a dialog. If Claude is busy, the answer waits. Outside zellij it waits until you mention it there.
+The app stores it on the machine, over SSH. The helper then types one line into the session's zellij pane, asking Claude to read it: only while Claude is idle, at an empty prompt, never after something you are writing or into a dialog. If Claude is busy, the answer waits. Outside zellij, or in tmux inside it, it waits until you mention it there.
 
 So who holds the app's key can instruct your Claude sessions as you. No server in between, no account, no tracking.
 
@@ -22,7 +22,7 @@ curl -fsSLO https://raw.githubusercontent.com/saullocastro/pocket-decisions/main
 python3 pocket_decisions.py install --only ~/path/to/project
 ```
 
-`--allow` also lets Claude run the helper without asking you. Without it, Claude asks before reading your first answer. `uninstall` takes it all out again. What it knows is in `~/.pocket-decisions`.
+`--allow` also lets Claude read your answers and close questions without asking you. Without it, Claude asks before reading your first answer. `uninstall` takes it all out again. What it knows is in `~/.pocket-decisions`.
 
 A questions file in another layout is converted by Claude at the end of its next turn.
 
