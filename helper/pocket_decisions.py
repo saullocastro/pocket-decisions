@@ -655,7 +655,7 @@ def background(claude):
     return False
 
 
-OTHERS = "the session that asked isn't running, and the one here has work of its own; a session that you start or resume here is told"
+OTHERS = "the session that asked %s, and the one here has work of its own; a session that you start or resume here is told"
 AGENT_VIEW = ("this session is in Claude Code's agent view (the left arrow key opens it), where a pane can show any session; mention your answers there, "
               "or start Claude again in the pane")
 
@@ -749,8 +749,9 @@ def claim(session, project, starting=False, writing=False):
             pass
         elif alive(other) and file_of(other) == project.file:
             left = other.get("state") == "moved" or in_view(other)
+            goes_on = session.get("background") and (session.get("forked") or session.get("introduced") != "other")
             makes_way = other.get("background") and not session.get("background") and other.get("state") != "working"
-            if not (left and (starting or session.get("background")) or makes_way and starting):
+            if not (left and (starting or goes_on) or makes_way and starting):
                 return False
         elif session.get("introduced") == "other" and not (starting or writing) and os.path.lexists(project.file):
             return False
@@ -878,7 +879,11 @@ def on_start(data):
         return  # may be one that is kept ready, with nothing to do yet
     # Compacting may happen in the middle of a turn.
     before = load(session_path(data["session_id"])) or {}
-    session = update_session(data, introduced=False, **({} if source == "compact" else {"state": "idle"}))
+    session = update_session(data, introduced=False, **({} if source == "compact" else {"state": "idle"}),
+                             **({"forked": True} if source == "fork" else {}))
+    if source == "fork" and not before:
+        # After /branch it is a new session, with the work of the one before.
+        before = max((s for s in everyone() if s["id"] != session["id"] and same_process(s, session)), key=lambda s: s.get("since", ""), default={})
     if session.get("background"):
         moved(session)
     forget()
@@ -1362,7 +1367,8 @@ def summary(folder, project, sessions):
         if result["asks"] or any(not a["delivered"] for a in standing.values()):
             result["trouble"] = info.get("trouble")
             if not running:
-                result["trouble"] = (AGENT_VIEW if any(s.get("state") == "moved" for s in there) else OTHERS if there
+                result["trouble"] = (AGENT_VIEW if any(s.get("state") == "moved" for s in there)
+                                     else OTHERS % ("looks after another file now" if alive(load(session_path(info.get("owner") or ""))) else "isn't running") if there
                                      else "no session is running here; the next one is told")
             elif not watched(s) and not result["trouble"]:
                 result["trouble"] = "nothing types into this session at the moment; that starts again after its next turn"

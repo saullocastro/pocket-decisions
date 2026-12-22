@@ -654,10 +654,35 @@ class Sessions(Helper):
         # Without a file, nobody asked anything.
         self.hook("start", session="s3", source="startup"); self.other("s3"); self.hook("end"); os.unlink(self.file); self.hook("prompt", session="s3"); self.assertTrue(self.owns("s3"))
 
+    def test_a_branch_of_the_second_one_does_not_inherit_them_either(self):
+        self.alive("s1"); self.other("s1"); path = self.home + "/claude"
+        # The same process goes on as another session.
+        self.write('#!/bin/sh\nfor i in 1 2 3; do "%s" "%s" hook $1 < "$HOME/in$i"; echo; shift; done\n' % (sys.executable, HELPER), path); os.chmod(path, 0o700)
+        def put(i, name, event="SessionStart", **more): self.write(json.dumps(dict(more, session_id=name, cwd=self.project, hook_event_name=event)), self.home + "/in%d" % i)
+        put(1, "s2", source="startup"); put(2, "s1", "SessionEnd"); put(3, "s2b", source="fork")
+        out = subprocess.run([path, "start", "end", "start"], env=self.env, stdout=subprocess.PIPE).stdout.decode()
+        self.assertEqual(out.count("leave that file to it"), 2); self.assertTrue(self.owns("s1"))
+        # One of the session that has them does.
+        put(1, "s3", source="startup"); put(2, "s3", "UserPromptSubmit", prompt="hello"); put(3, "s3b", source="fork")
+        out = subprocess.run([path, "start", "prompt", "start"], env=self.env, stdout=subprocess.PIPE).stdout.decode()
+        self.assertNotIn("leave that file to it", out); self.assertTrue(self.owns("s3b"))
+
+    def test_another_in_the_background_does_not_take_them(self):
+        self.alive("s1"); self.note(); self.other("s1"); path = self.home + "/claude-bg"
+        self.write('#!/bin/sh\n"%s" "%s" hook prompt\ntrue\n' % (sys.executable, HELPER), path); os.chmod(path, 0o700)
+        # Started with work of its own, it is first heard of at its prompt.
+        def busy(): return subprocess.run([path, "--bg-pty-host"], input=json.dumps({"session_id": "bg", "cwd": self.project, "prompt": "go on", "hook_event_name": "UserPromptSubmit"}).encode(), env=self.env, stdout=subprocess.PIPE).stdout.decode()
+        self.assertIn("leave that file to it", busy()); self.change("s1", state="moved"); busy(); self.assertTrue(self.owns("s1"))
+        # The one that goes on with the conversation does.
+        self.background("fork", source="fork"); self.assertTrue(self.owns("fork"))
+
     def test_one_that_took_up_another_file(self):
         self.hook("start"); self.other("s1"); topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic); self.hook("edit", tool_input={"file_path": topic})
         self.app(**self.answer()); main = lambda: next(p for p in self.app(op="list")["projects"] if p["file"] == self.file)
         self.assertIn("no session is running", main()["trouble"])
+        # One with work of its own doesn't have them.
+        self.hook("start", session="s0"); self.other("s0"); self.change("s0", introduced="other"); self.project_info(main()["key"], owner="s1")
+        self.assertIn("the session that asked looks after another file now", main()["trouble"]); self.hook("end", session="s0")
         self.assertIn("go in " + self.file, json.dumps(self.hook("start", session="s2", source="startup"))); self.other("s2")
         self.assertEqual(json.loads(self.read(self.home + "/.pocket-decisions/projects/%s/info.json" % main()["key"]))["owner"], "s2"); self.assertNotIn("no session", main()["trouble"] or "")
 
@@ -680,6 +705,9 @@ class Sessions(Helper):
             for p, name in zip(ps, names): p.stdin.write(json.dumps({"session_id": name, "cwd": self.project, "hook_event_name": "SessionStart"}).encode()); p.stdin.close()
             said = [p.stdout.read().decode() for p in ps]; [(p.wait(), p.stdout.close()) for p in ps]
             self.assertEqual(sorted(topic in t for t in said), [False] + [True] * 5)
+
+    def project_info(self, key, **more):
+        path = self.home + "/.pocket-decisions/projects/%s/info.json" % key; self.write(json.dumps(dict(json.loads(self.read(path)), **more)), path)
 
     def test_a_file_of_its_own_after_clear(self):
         topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic); self.alive("s1")

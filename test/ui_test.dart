@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pocket_decisions/models/machine.dart';
 import 'package:pocket_decisions/models/overview.dart';
 import 'package:pocket_decisions/models/pending.dart';
+import 'package:pocket_decisions/services/keys.dart';
 import 'package:pocket_decisions/services/link.dart';
 import 'package:pocket_decisions/services/store.dart';
 import 'package:pocket_decisions/version.dart';
@@ -283,6 +284,35 @@ void main() {
       if (deletes) expect(find.text('Set up'), findsOneWidget);
       await end(t, d);
     }
+  });
+
+  testWidgets('the setup shows the new key once the old one is erased', (t) async {
+    fake.error = KeyRefused(lab);
+    final d = await start(t, fake);
+    final odd = _Odd.use();
+    var bad = true;
+    odd
+      ..onRead = (key, options) async {
+        if (bad && key == 'key_v1') throw PlatformException(code: 'bad');
+      }
+      ..onDelete = (key) async {
+        if (key == 'key_v1') bad = false;
+      };
+    await tap(t, find.text('Set up'));
+    expect(find.text('…'), findsOneWidget);
+    fake.error = KeyUnreadable('bad');
+    await d.sync(lab.id);
+    await t.pumpAndSettle();
+    fake.error = KeyRefused(lab);
+    final list = find.byType(Scrollable).last;
+    await t.scrollUntilVisible(find.text('Erase it'), 200, scrollable: list);
+    await tap(t, find.text('Erase it'));
+    await tap(t, find.text('Erase'));
+    final line = find.text(setupLine(publicLineFromPem(await Store.key())), skipOffstage: false);
+    await t.scrollUntilVisible(line, -200, scrollable: list);
+    expect(find.text('…'), findsNothing);
+    expect(line, findsOneWidget);
+    await end(t, d);
   });
 
   testWidgets('an answer sent while its machine is edited reaches the new one', (t) async {
