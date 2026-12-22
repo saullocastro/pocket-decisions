@@ -1045,9 +1045,11 @@ class Pane:
         return self.action("dump-screen", "--ansi", "--pane-id", self.id)
 
     def prompt(self):
+        text = prompt(self.screen()) if self.in_front() else None
+        # After the look at the screen: the view may open during it.
         if parked(self.claude):
             raise Trouble(AGENT_VIEW)
-        return prompt(self.screen()) if self.in_front() else None
+        return text
 
     def paste(self, text):
         self.action("paste", "--pane-id", self.id, text)
@@ -1145,9 +1147,9 @@ def announce(project, pane, new):
             line = LINE % (", ".join(names[:-1]) + (" and " if names[:-1] else "") + names[-1])
         note(sent=None)  # first, to know it for ours whatever happens
         pane.paste(line)
-    pane.only(line)
     note(at=time.time())  # for the session that gets it, if it is another
-    pane.enter()
+    pane.only(line)
+    pane.enter()  # at once: nothing slow in between
     note(sent=time.time(), tries=max(a["typed"].get("tries", 0) for a in new) + 1)
 
 
