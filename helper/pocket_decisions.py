@@ -655,6 +655,7 @@ def background(claude):
     return False
 
 
+OTHERS = "the session that asked isn't running, and the one here has work of its own; a session that you start or resume here is told"
 AGENT_VIEW = ("this session is in Claude Code's agent view (the left arrow key opens it), where a pane can show any session; mention your answers there, "
               "or start Claude again in the pane")
 
@@ -732,21 +733,27 @@ def update_session(data, **changes):
     return new
 
 
-def claim(session, project, starting=False):
+def claim(session, project, starting=False, writing=False):
     """Whether the project is the session's to look after: it is unless
     another one does. One that went to the agent view, or is idle there,
     leaves it to the session that goes on with its conversation in the
     background, or to one that is just starting. Not to any other in the
-    folder: that has work of its own, and never asked these questions."""
+    folder: that has work of its own, and never asked these questions. Nor
+    does such a one inherit them from a session that has ended, which may be
+    resumed in a moment, unless it writes the file itself."""
     if project.info().get("owner") == session["id"]:
         return True
     with Lock(project.path("owner")):
         other = load(session_path(project.info().get("owner") or "")) or {}
-        if alive(other) and not same_process(other, session):
+        if same_process(other, session):
+            pass
+        elif alive(other) and file_of(other) == project.file:
             left = other.get("state") == "moved" or in_view(other)
             makes_way = other.get("background") and not session.get("background") and other.get("state") != "working"
             if not (left and (starting or session.get("background")) or makes_way and starting):
                 return False
+        elif session.get("introduced") == "other" and not (starting or writing) and os.path.lexists(project.file):
+            return False
         project.register(owner=session["id"])
     return True
 
@@ -870,13 +877,14 @@ def on_start(data):
     if background(claude) and source != "fork":
         return  # may be one that is kept ready, with nothing to do yet
     # Compacting may happen in the middle of a turn.
+    before = load(session_path(data["session_id"])) or {}
     session = update_session(data, introduced=False, **({} if source == "compact" else {"state": "idle"}))
     if session.get("background"):
         moved(session)
     forget()
     if not folder_of(session["dir"]):
         return
-    project = own_project(session, starting=source not in ("compact", "fork"))
+    project = own_project(dict(session, introduced=before.get("introduced")), starting=source not in ("compact", "fork"))
     texts = [introduction(session, project)]
     waiting = project.open_answers() if project else []
     if source in ("startup", "clear"):
@@ -984,7 +992,7 @@ def on_edit(data):
     if os.path.dirname(project.file) != folder_of(session["dir"]):
         return
     texts = []
-    if claim(session, project):
+    if claim(session, project, writing=True):
         update_session(data, file=project.file, introduced=session.get("introduced") and project.file)
     else:
         texts.append("Another session looks after %s, and only that one is told of the answers. Unless the author asked you to edit it, "
@@ -1327,9 +1335,9 @@ def watched(session):
 def summary(folder, project, sessions):
     info, exists = project.info(), os.path.lexists(project.file)
     there = [s for s in sessions if alive(s)]
-    # While the one that asked is in the agent view, no other is told.
-    gone = any(s["id"] == info.get("owner") and s.get("state") == "moved" for s in there)
-    running = [] if gone else [s for s in there if s.get("state") != "moved"]
+    # Those that are told of answers: see claim().
+    owner = [s for s in there if s["id"] == info.get("owner")]
+    running = [s for s in owner or there if s.get("state") != "moved" and (owner or s.get("introduced") != "other" or not exists)]
     result = {"key": project.key, "folder": folder, "file": project.file, "name": os.path.basename(folder), "status": "missing", "prompt": "start",
               "questions": [], "recent": [], "problems": [], "asks": [], "trouble": None, "session": None}
     if sessions:
@@ -1354,7 +1362,8 @@ def summary(folder, project, sessions):
         if result["asks"] or any(not a["delivered"] for a in standing.values()):
             result["trouble"] = info.get("trouble")
             if not running:
-                result["trouble"] = AGENT_VIEW if there else "no session is running here; the next one is told"
+                result["trouble"] = (AGENT_VIEW if any(s.get("state") == "moved" for s in there) else OTHERS if there
+                                     else "no session is running here; the next one is told")
             elif not watched(s) and not result["trouble"]:
                 result["trouble"] = "nothing types into this session at the moment; that starts again after its next turn"
         recent = [dict({k: a[k] for k in ("id", "question", "title", "reply", "note")}, **a["closed"]) for a in everything if a["closed"]]
