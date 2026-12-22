@@ -510,7 +510,7 @@ class Project:
                     if read(self.file) != text:
                         continue  # edited just now: the second half is left, as above
                 replace(self.file, (before.rstrip() + nl * 2 + after).rstrip() + nl)
-                self.remember(*parse(after)[:2])
+                self.remember(head, [o for o in questions if o is not q])
                 return q
 
 
@@ -712,17 +712,21 @@ def update_session(data, **changes):
     return new
 
 
-def claim(session, project):
+def claim(session, project, starting=False):
     """Whether the project is the session's to look after: it is unless
-    another one does. One in the background makes way for one in a terminal,
-    but not in the middle of its work."""
+    another one does. One that went to the agent view, or is idle there,
+    leaves it to the session that goes on with its conversation in the
+    background, or to one that is just starting. Not to any other in the
+    folder: that has work of its own, and never asked these questions."""
     if project.info().get("owner") == session["id"]:
         return True
     with Lock(project.path("owner")):
         other = load(session_path(project.info().get("owner") or "")) or {}
-        if (alive(other) and other.get("state") != "moved" and not in_view(other) and not same_process(other, session)
-                and not (other.get("background") and not session.get("background") and other.get("state") != "working")):
-            return False
+        if alive(other) and not same_process(other, session):
+            left = other.get("state") == "moved" or in_view(other)
+            makes_way = other.get("background") and not session.get("background") and other.get("state") != "working"
+            if not (left and (starting or session.get("background")) or makes_way and starting):
+                return False
         project.register(owner=session["id"])
     return True
 
@@ -735,11 +739,11 @@ def file_of(session):
     return os.path.join(folder or os.path.realpath(session["dir"]), MAIN)
 
 
-def own_project(session):
+def own_project(session, starting=False):
     if not folder_of(session["dir"]):
         return None
     project = Project(file_of(session))
-    return project if claim(session, project) else None
+    return project if claim(session, project, starting) else None
 
 
 # ------------------------------------------------------------------- hooks
@@ -852,7 +856,7 @@ def on_start(data):
     forget()
     if not folder_of(session["dir"]):
         return
-    project = own_project(session)
+    project = own_project(session, starting=source not in ("compact", "fork"))
     texts = [introduction(session, project)]
     waiting = project.open_answers() if project else []
     if source in ("startup", "clear"):
@@ -895,7 +899,7 @@ CHECK = " Then run this, and mend what it reports: "
 def prompt_text(kind, file):
     text = PROMPTS[kind][2] % {"file": file, "decided": os.path.basename(file).replace("QUESTION_TO_AUTHOR", "QUESTIONS_DECIDED")}
     # The check would ask for the new layout.
-    return text if kind == "update" and older(file) else text + CHECK + command(file, "check")
+    return text if kind in ("start", "update") and older(file) else text + CHECK + command(file, "check")
 
 
 def ours(text):
@@ -927,8 +931,10 @@ def astray(line, session):
 
 
 def on_prompt(data):
+    before = load(session_path(data["session_id"])) or {}
     session = update_session(data, state="working")
-    project = own_project(session)
+    # One that seemed to have moved, but is used again.
+    project = own_project(session, starting=before.get("state") == "moved")
     typed = squeezed(str(data.get("prompt", "")))
     kind = next((k for k in PROMPTS if squeezed(PROMPTS[k][1]) == typed), None)
     texts = []
@@ -1301,7 +1307,9 @@ def watched(session):
 def summary(folder, project, sessions):
     info, exists = project.info(), os.path.lexists(project.file)
     there = [s for s in sessions if alive(s)]
-    running = [s for s in there if s.get("state") != "moved"]
+    # While the one that asked is in the agent view, no other is told.
+    gone = any(s["id"] == info.get("owner") and s.get("state") == "moved" for s in there)
+    running = [] if gone else [s for s in there if s.get("state") != "moved"]
     result = {"key": project.key, "folder": folder, "file": project.file, "name": os.path.basename(folder), "status": "missing", "prompt": "start",
               "questions": [], "recent": [], "problems": [], "asks": [], "trouble": None, "session": None}
     if sessions:
@@ -1361,7 +1369,14 @@ def browse(request):
     for name, link in found[:1000]:
         full = os.path.join(path, name)
         try:
-            full = os.path.realpath(full) if inside else os.path.normpath(os.path.join(path, os.readlink(full))) if link else full
+            if inside:
+                full = os.path.realpath(full)
+            elif link:
+                parts = os.readlink(full).split("/")
+                while parts[0] == ".." and parts[1:]:
+                    parts = parts[1:]
+                if ".." not in parts:  # behind another link it would lead elsewhere
+                    full = os.path.normpath(os.path.join(path, os.readlink(full)))
         except OSError:
             continue  # just removed
         if inside and not os.path.isdir(full):

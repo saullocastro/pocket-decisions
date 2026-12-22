@@ -321,6 +321,10 @@ class Files(Helper):
             self.assertIn("## Q20: New?", self.read(), name); self.assertNotIn("## Q12", self.read(), name)
             self.assertEqual(self.read(self.decided).count("## Q12"), 1)
 
+    def test_a_closed_question_is_no_longer_expected(self):
+        self.hook("stop"); self.run_("withdraw", "Q12", "moot")
+        known = json.loads(self.read(self.home + "/.pocket-decisions/projects/%s/known.json" % self.listed()["key"])); self.assertEqual(list(known), ["Q13"])
+
     def test_all_questions_gone(self):
         self.hook("stop"); os.unlink(self.file)
         self.assertEqual((self.listed()["status"], self.listed()["prompt"]), ("problems", "mend"))
@@ -494,11 +498,12 @@ class Projects(Helper):
         self.assertEqual((self.hook("edit", **edit), self.hook("stop")), ({}, {})); self.assertEqual((self.listed()["status"], self.listed()["prompt"]), ("older", "convert"))
 
     def test_bringing_an_older_layout_up_to_date(self):
-        ask = lambda: self.app(op="ask", project=self.listed()["key"], id="ask00%d" % len(self.read()), kind="update", at="")
-        line = next(p["line"] for p in self.app(op="prompts")["prompts"] if p["kind"] == "update")
-        ask(); self.assertIn("mend what it reports", json.dumps(self.hook("prompt", prompt=line)))
-        self.write("# Questions\n\n1. Which?\n"); ask(); text = json.dumps(self.hook("prompt", prompt=line))
-        self.assertIn("add every decision", text); self.assertNotIn("mend what it reports", text)
+        for kind, part in (("update", "add every decision"), ("start", "Go through what you know")):
+            ask = lambda: self.app(op="ask", project=self.listed()["key"], id="ask%s%d" % (kind, len(self.read())), kind=kind, at="")
+            line = next(p["line"] for p in self.app(op="prompts")["prompts"] if p["kind"] == kind)
+            self.write(EXAMPLE); ask(); self.assertIn("mend what it reports", json.dumps(self.hook("prompt", prompt=line)))
+            self.write("# Questions\n\n1. Which?\n"); ask(); text = json.dumps(self.hook("prompt", prompt=line))
+            self.assertIn(part, text); self.assertNotIn("mend what it reports", text)
 
     def test_trouble_of_an_answer_since_read(self):
         self.app(**self.answer()); info = self.home + "/.pocket-decisions/projects/%s/info.json" % self.listed()["key"]
@@ -508,6 +513,8 @@ class Projects(Helper):
         many = self.home + "/many"; os.mkdir(many); [os.mkdir(many + "/d%03d" % i) for i in range(201)]; os.symlink("../bridge", many + "/link")
         found = {f["name"]: f for f in self.app(op="browse", path=many)["folders"]}
         self.assertEqual((len(found), found["link"]["chosen"], found["link"]["path"], found["d000"]["chosen"]), (202, True, self.project, False))
+        os.makedirs(self.home + "/far/s"); os.mkdir(self.home + "/far/x"); os.symlink("../far/s", many + "/s"); os.symlink("s/../x", many + "/y")
+        path = {f["name"]: f for f in self.app(op="browse", path=many)["folders"]}["y"]["path"]; self.assertEqual(os.path.realpath(path), self.home + "/far/x")
 
     def test_an_older_layout_is_left_as_it_is(self):
         self.write("# Questions\n\n1. Which?\n"); text = json.dumps(self.hook("start", session="n", source="startup")); self.assertIn("Leave it as it is", text)
@@ -614,8 +621,30 @@ class Sessions(Helper):
     def test_one_at_work_in_the_background_keeps_it(self):
         self.background("fork", source="fork"); self.alive("fork"); self.change("fork", state="working"); self.app(**self.answer()); self.run_("answers")
         self.hook("start", session="s2", source="startup"); self.assertTrue(self.owns("fork")); self.assertTrue(self.listed()["questions"][0]["answer"]["delivered"])
-        # Done, it makes way, and the other is told of the file it now has.
-        self.change("fork", state="idle"); self.assertIn("go in " + self.file, json.dumps(self.hook("prompt", session="s2"))); self.assertEqual(self.hook("prompt", session="s2"), {})
+        # Done, it makes way: not to that one, with work of its own, but to the next.
+        self.change("fork", state="idle"); self.hook("prompt", session="s2"); self.hook("stop", session="s2"); self.assertTrue(self.owns("fork"))
+        self.assertIn("go in " + self.file, json.dumps(self.hook("start", session="s3", source="startup"))); self.assertTrue(self.owns("s3"))
+
+    def other(self, name):
+        """Lets it run as a claude of its own."""
+        p = subprocess.Popen(["sleep", "60"]); self.addCleanup(lambda: (p.kill(), p.wait()))
+        self.write("{}", self.home + "/.claude/sessions/%d.json" % p.pid)
+        with open("/proc/%d/stat" % p.pid) as f: self.change(name, pid=p.pid, pid_start=f.read().rsplit(")", 1)[1].split()[19])
+
+    def test_a_second_one_does_not_inherit_the_questions(self):
+        self.alive("s1"); self.note(); self.hook("start", session="s2", source="startup"); self.other("s2"); self.app(**self.answer())
+        def busy(): self.hook("prompt", session="s2"); self.hook("stop", session="s2")
+        self.note(parkedJobId="a1"); busy(); self.assertTrue(self.owns("s1"))
+        # Nobody has them now, and that is said.
+        self.change("s1", state="moved"); busy(); self.assertTrue(self.owns("s1")); self.assertIn("agent view", self.listed()["trouble"])
+        self.background("fork", source="fork"); self.assertTrue(self.owns("fork")); self.other("fork"); busy(); self.assertTrue(self.owns("fork"))
+        self.assertIn("Another session", json.dumps(self.hook("edit", session="s2", tool_input={"file_path": self.file}))); self.assertTrue(self.owns("fork"))
+        # The one that asked is used again.
+        self.hook("prompt"); self.assertTrue(self.owns("s1"))
+
+    def test_the_background_one_started_before_the_other_was_known_to_have_left(self):
+        self.alive("s1"); self.note(); self.background("fork", source="fork"); self.other("fork"); self.assertTrue(self.owns("s1"))
+        self.note(parkedJobId="a1"); self.assertIn("go in " + self.file, json.dumps(self.hook("prompt", session="fork"))); self.assertTrue(self.owns("fork"))
 
     def test_who_has_the_file_is_settled_by_one_at_a_time(self):
         self.hook("end"); lock = self.home + "/.pocket-decisions/projects/%s/owner.lock" % self.listed()["key"]; self.write("", lock)
