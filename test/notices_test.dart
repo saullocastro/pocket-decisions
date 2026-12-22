@@ -335,6 +335,21 @@ void main() {
       expect((await Store.told()).told, hasLength(1));
     });
 
+    test('that Android stops ends also if the phone never answers', () async {
+      final before = Turns.limit;
+      Turns.limit = const Duration(milliseconds: 400);
+      addTearDown(() => Turns.limit = before);
+      phone.hold = Completer();
+      final c = check();
+      unawaited(c.run());
+      while (phone.said.isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      await c.stop().timeout(const Duration(seconds: 2));
+      phone.hold!.complete();
+      await c.run();
+    });
+
     test('that Android stops ends soon', () async {
       // What was there before is not told of: the check found nothing new.
       await Store.setNotifyAbout(NotifyAbout.nothing);

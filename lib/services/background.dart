@@ -178,9 +178,10 @@ class BackgroundCheck {
     }
   }
 
-  /// Returns once nothing is under way any more: Android then ends it all.
+  /// Returns once nothing is under way any more, or the phone doesn't answer:
+  /// Android then ends it all.
   Future<void> stop() async {
     if (!_halt.isCompleted) _halt.complete();
-    await _over;
+    await _over?.timeout(Turns.limit ~/ 2, onTimeout: () {});
   }
 }

@@ -139,6 +139,7 @@ class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
 
   Future<void> _lockAgain() async {
     FocusManager.instance.primaryFocus?.unfocus();
+    LockGate.state.value = true; // at once: what the app does on coming back goes by it
     setState(() => _locked = true);
     await _ask();
   }

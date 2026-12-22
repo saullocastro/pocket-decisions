@@ -758,6 +758,29 @@ void main() {
       await end(t, d);
     });
 
+    testWidgets('are not seen on coming back before the lock is opened', (t) async {
+      final d = await start(t, fake, saved: {'notify': 'all'});
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      final p = fake.projects.single;
+      p['questions'] = [...p['questions'] as List, question('Q14', 'And this?')];
+      await androidLooks(t);
+      expect(phone.said, hasLength(1));
+      await t.pump(const Duration(minutes: 5));
+      LockGate.debugAsk = () async => false;
+      for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      await t.pumpAndSettle();
+      expect(find.text('Unlock'), findsOneWidget);
+      expect((phone.cleared, (await Store.told()).seen.length), (0, 2));
+      LockGate.debugAsk = () async => true;
+      await tap(t, find.text('Unlock'));
+      expect((phone.cleared, (await Store.told()).seen.length), (1, 3));
+      await end(t, d);
+    });
+
     testWidgets('are no setting where the phone can not look for them', (t) async {
       Background.debugPossible = false;
       final d = await start(t, fake, saved: {'notify': 'all'});
