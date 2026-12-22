@@ -8,7 +8,7 @@ name: Build
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'claude/**']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -148,11 +148,9 @@ jobs:
           name: pocket-decisions-android
           path: pocket-decisions.apk
 
-  # macOS runners use more of the free Actions minutes, so the iPhone build
-  # runs only for releases and when started by hand.
   ios:
     needs: version
-    if: needs.version.outputs.release == 'true' || github.event_name == 'workflow_dispatch'
+    if: github.event_name != 'pull_request'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
