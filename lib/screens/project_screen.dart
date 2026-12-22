@@ -193,6 +193,7 @@ class ProjectScreen extends StatelessWidget {
         actions: [
           for (final a in asked.where((a) => a.state == PendingState.waiting))
             TextButton(onPressed: () => DecisionsScope.read(context).discard(a), child: const Text('Don\'t send')),
+          if (asked.isEmpty) TextButton(onPressed: () => _takeBack(context, e), child: const Text('Take it back')),
         ],
       );
     }
@@ -216,6 +217,22 @@ class ProjectScreen extends StatelessWidget {
           ),
       ],
     );
+  }
+
+  Future<void> _takeBack(BuildContext context, Entry e) async {
+    final decisions = DecisionsScope.read(context);
+    final link = decisions.open(e.machine);
+    try {
+      for (final a in e.project.asks) {
+        final reply = await link.request({'op': 'cancel', 'project': e.project.key, 'id': a.id});
+        if (reply['error'] != null) throw LinkError('Not taken back: ${reply['error']}');
+      }
+    } on LinkError catch (error) {
+      if (context.mounted) snack(context, error.message);
+    } finally {
+      link.close();
+      await decisions.sync(e.machine.id);
+    }
   }
 
   void _prompts(BuildContext context, Entry e, String? kind) => Navigator.push(

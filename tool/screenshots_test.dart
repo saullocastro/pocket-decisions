@@ -87,6 +87,22 @@ void main() {
     tester.view.resetViewInsets();
     await end(tester, d);
 
+    d = await start(tester, fake, saved: {'appearance': 'dark'});
+    await shot('14-dark-home');
+    await tester.tap(find.textContaining('Bridge monitoring'));
+    await shot('15-dark-project');
+    await tester.tap(find.textContaining('sampling rate'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Agree'));
+    await shot('16-dark-question');
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Settings'));
+    await shot('17-dark-settings');
+    await end(tester, d);
+
     d = await start(tester, fake);
     await tester.tap(find.textContaining('Buckling paper'));
     await shot('09-older');

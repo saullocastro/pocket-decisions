@@ -141,7 +141,7 @@ class Project {
         prompt = _maybe(j['prompt']),
         trouble = _maybe(j['trouble']),
         problems = _texts(j['problems']),
-        asks = [for (final a in _maps(j['asks'])) (kind: _text(a['kind']), typed: a['typed'] == true)],
+        asks = [for (final a in _maps(j['asks'])) (id: _text(a['id']), kind: _text(a['kind']), typed: a['typed'] == true)],
         session = _mapOrNull(j['session']) == null ? null : SessionPlace(_map(j['session'])),
         questions = [for (final q in _maps(j['questions'])) Question(q)],
         recent = [for (final q in _maps(j['recent'])) Closed(q)];
@@ -159,7 +159,7 @@ class Project {
   final List<String> problems;
 
   /// Prompts Claude hasn't received yet.
-  final List<({String kind, bool typed})> asks;
+  final List<({String id, String kind, bool typed})> asks;
   final SessionPlace? session;
   final List<Question> questions;
   final List<Closed> recent;

@@ -6,8 +6,6 @@ import '../models/machine.dart';
 import '../models/overview.dart';
 import '../models/pending.dart';
 import '../services/decisions.dart';
-import '../services/store.dart';
-import '../version.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/parts.dart';
 import '../widgets/scope.dart';
@@ -15,6 +13,7 @@ import 'browse_screen.dart';
 import 'machine_edit_screen.dart';
 import 'machines_screen.dart';
 import 'project_screen.dart';
+import 'settings_screen.dart';
 
 /// All projects on all machines, those that wait for an answer first.
 class HomeScreen extends StatefulWidget {
@@ -122,21 +121,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             icon: const Icon(Icons.dns_outlined),
             onPressed: () => _open(const MachinesScreen()),
           ),
-          PopupMenuButton<VoidCallback>(
-            onSelected: (f) => f(),
-            itemBuilder: (_) => [
-              PopupMenuItem(value: _lockSetting, child: const Text('App lock')),
-              PopupMenuItem(
-                value: () => showAboutDialog(
-                  context: context,
-                  applicationName: 'Pocket Decisions',
-                  applicationVersion: appVersion,
-                  applicationLegalese: 'Free and open source (MIT). No ads, accounts or tracking.\n'
-                      'github.com/saullocastro/pocket-decisions',
-                ),
-                child: const Text('About'),
-              ),
-            ],
+          IconButton(
+            tooltip: 'Settings',
+            icon: const Icon(Icons.settings_outlined),
+            onPressed: () => _open(const SettingsScreen()),
           ),
         ],
       ),
@@ -204,30 +192,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ],
                       ),
                     ),
-    );
-  }
-
-  Future<void> _lockSetting() async {
-    var on = await Store.lock();
-    if (!mounted) return;
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => AlertDialog(
-          title: const Text('App lock'),
-          content: SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: const Text('Ask for my fingerprint, face or PIN'),
-            subtitle: const Text('On opening, and after a minute away. Your answers go to Claude in your name.'),
-            value: on,
-            onChanged: (v) async {
-              await Store.setLock(v);
-              if (ctx.mounted) setState(() => on = v);
-            },
-          ),
-          actions: [TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Done'))],
-        ),
-      ),
     );
   }
 }

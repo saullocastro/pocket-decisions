@@ -49,7 +49,7 @@ class FakeMachine implements Link {
     if (reply?.call(request) case final r?) return r;
     return switch (request['op']) {
       'list' => {'version': 1, 'host': 'node12', 'projects': projects},
-      'answer' || 'ask' => {'version': 1, 'result': 'stored'},
+      'answer' || 'ask' || 'cancel' => {'version': 1, 'result': 'stored'},
       'add' || 'remove' => {'version': 1, 'result': 'chosen'},
       'prompts' => {
           'version': 1,
@@ -85,6 +85,7 @@ Future<Decisions> start(WidgetTester tester, FakeMachine fake, {List<Machine>? m
   FlutterSecureStorage.setMockInitialValues({...saved});
   await Store.saveMachines(machines ?? [lab]);
   LockGate.debugAsk ??= () async => true;
+  await loadAppearance();
   addTearDown(() => LockGate.debugAsk = null);
   final decisions = Decisions(link: (_) => fake);
   addTearDown(decisions.dispose);

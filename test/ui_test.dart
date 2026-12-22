@@ -246,6 +246,34 @@ void main() {
     });
   });
 
+  testWidgets('dark, light or as the phone, and remembered', (t) async {
+    Brightness shown() => Theme.of(t.element(find.byType(Scaffold).last)).brightness;
+    t.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    addTearDown(t.platformDispatcher.clearAllTestValues);
+    var d = await start(t, fake);
+    expect(shown(), Brightness.dark);
+    await tap(t, find.byTooltip('Settings'));
+    await tap(t, find.text('Light'));
+    expect(shown(), Brightness.light);
+    t.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+    await tap(t, find.text('Dark'));
+    expect(shown(), Brightness.dark);
+    final saved = (await Store.appearance())!;
+    await end(t, d);
+    d = await start(t, fake, saved: {'appearance': saved});
+    expect(shown(), Brightness.dark);
+    await end(t, d);
+  });
+
+  testWidgets('a prompt is taken back', (t) async {
+    fake.projects = [project('paper', 'Paper', more: {'status': 'older', 'prompt': 'convert', 'asks': [{'id': 'abcdef', 'kind': 'convert', 'at': '', 'typed': false}]})];
+    final d = await start(t, fake);
+    await tap(t, find.text('Paper'));
+    await tap(t, find.text('Take it back'));
+    expect(sent('cancel').single, containsPair('id', 'abcdef'));
+    await end(t, d);
+  });
+
   testWidgets('fits a small phone with large letters', (t) async {
     t.platformDispatcher.textScaleFactorTestValue = 1.8;
     addTearDown(t.platformDispatcher.clearAllTestValues);

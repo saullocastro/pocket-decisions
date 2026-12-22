@@ -50,6 +50,10 @@ class Store {
   static Future<bool> lock() async => await _storage.read(key: 'lock') != 'off';
   static Future<void> setLock(bool on) => _storage.write(key: 'lock', value: on ? 'on' : 'off');
 
+  /// The name of a ThemeMode.
+  static Future<String?> appearance() => _storage.read(key: 'appearance');
+  static Future<void> setAppearance(String mode) => _storage.write(key: 'appearance', value: mode);
+
   static Future<String>? _key;
 
   /// This phone's own private key, made the first time it is needed.
