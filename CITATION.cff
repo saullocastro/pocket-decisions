@@ -1,0 +1,13 @@
+cff-version: 1.2.0
+message: "If you refer to this software, please cite it as below."
+title: "Pocket Decisions"
+abstract: "Answer the questions of Claude Code sessions running on your own machines, from your phone."
+type: software
+authors:
+  - name: "Claude (Anthropic)"
+  - family-names: "Castro"
+    given-names: "Saullo G. P."
+version: "0.1.0"
+date-released: "2026-12-22"
+license: MIT
+repository-code: "https://github.com/saullocastro/pocket-decisions"

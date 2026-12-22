@@ -742,6 +742,7 @@ void main() {
   test('the version is the same everywhere', () {
     final pubspec = File('pubspec.yaml').readAsStringSync();
     expect(RegExp(r'^version: ([\d.]+)\+', multiLine: true).firstMatch(pubspec)!.group(1), appVersion);
+    expect(File('CITATION.cff').readAsStringSync(), contains('\nversion: "$appVersion"\n'));
   });
 }
 

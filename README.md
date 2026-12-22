@@ -56,7 +56,7 @@ flutter build apk
 
 ### Releasing
 
-A new `version:` in `pubspec.yaml` on `main` is the release, with `lib/version.dart` and a `## X.Y.Z (date)` section in `CHANGELOG.md` to match. CI builds both apps, makes the tag and publishes the release. The APK is signed with a key that is only in the repository's Actions secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Its certificate has to match `tool/release-cert-sha256.txt`. Other builds are signed with a throwaway key, and don't install over a release.
+A new `version:` in `pubspec.yaml` on `main` is the release, with `lib/version.dart`, `CITATION.cff` and a `## X.Y.Z (date)` section in `CHANGELOG.md` to match. CI builds both apps, makes the tag and publishes the release. The APK is signed with a key that is only in the repository's Actions secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Its certificate has to match `tool/release-cert-sha256.txt`. Other builds are signed with a throwaway key, and don't install over a release.
 
 ## Authors
 
