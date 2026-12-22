@@ -176,18 +176,39 @@ def read(path):
     return text
 
 
+made = False
+
+
 def private():
-    """Our folder, closed to others whatever the umask says."""
-    os.makedirs(HOME, mode=0o700, exist_ok=True)
+    """Our folder, closed to others whatever the umask says. Made once at
+    most: if it goes away later, the home folder did, and an empty one must
+    not take its place."""
+    global made
+    if not made:
+        os.makedirs(HOME, mode=0o700, exist_ok=True)
+        made = True
     if os.stat(HOME).st_mode & 0o077:
         os.chmod(HOME, 0o700)
+
+
+def make_folder(path):
+    """Makes a folder and those above it, but not ours."""
+    private()
+    missing = []
+    while not os.path.isdir(path) and os.path.realpath(path) != os.path.realpath(HOME):
+        missing.append(path)
+        path = os.path.dirname(path)
+    for folder in reversed(missing):
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:
+            pass
 
 
 def replace(path, text):
     """Writes the whole file or nothing."""
     path = os.path.realpath(path)
-    private()
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    make_folder(os.path.dirname(path))
     try:
         mode = os.stat(path).st_mode & 0o777
     except OSError:
@@ -232,8 +253,7 @@ class Lock:
         self.path = path + ".lock"
 
     def __enter__(self):
-        private()
-        os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
+        make_folder(os.path.dirname(self.path))
         start, seen, looks = time.time(), None, 0
         while True:
             try:
