@@ -174,7 +174,9 @@ class _QuestionScreenState extends State<QuestionScreen> {
     // What doesn't belong to the wording is always the latest.
     final q = reworded ? _shown! : latest;
     final standing = decisions.standing(e, latest);
-    final answering = decisions.needsAuthor(e, latest) || _again;
+    // What was typed stays in sight, also when the question turns out to
+    // have an answer.
+    final answering = decisions.needsAuthor(e, latest) || _again || (!_sending && _note.text.isNotEmpty);
     final theme = Theme.of(context);
     final quiet = TextStyle(color: theme.colorScheme.onSurfaceVariant);
     return Scaffold(
@@ -369,7 +371,7 @@ class _QuestionScreenState extends State<QuestionScreen> {
             const SizedBox(height: 10)
           else
             Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              padding: EdgeInsets.fromLTRB(12, most < 80 ? 0 : 8, 12, most < 80 ? 0 : 8),
               child: SizedBox(
                 width: double.infinity,
                 child: ListenableBuilder(

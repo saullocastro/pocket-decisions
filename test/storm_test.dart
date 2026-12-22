@@ -109,6 +109,7 @@ class BadLink implements Link {
     await lag();
     if (memory.dead || _stop.isCompleted) return Completer<Map<String, dynamic>>().future;
     if (random.nextDouble() < helper.loss) throw LinkError('lost on the way there');
+    if (random.nextDouble() < helper.loss / 5) return Completer<Map<String, dynamic>>().future; // until it is closed
     final reply = jsonDecode(jsonEncode(helper.handle(r))) as Map<String, dynamic>;
     await lag();
     if (random.nextDouble() < helper.loss) throw LinkError('lost on the way back');
@@ -151,7 +152,12 @@ void main() {
         for (final e in d.projects) {
           for (final q in e.project.questions) {
             if (d.standing(e, q) == Standing.answered) {
-              expect(helpers[e.machine.id]!.newest[q.id], isNotNull, reason: '${q.id} is shown as answered: $log');
+              final key = '${e.machine.id}/${q.id}', p = d.pending(e, q.id);
+              // Closed before it arrived: said so, until the next overview.
+              if (p?.state == PendingState.closed) continue;
+              final id = p?.id ?? q.answer!.id;
+              expect(helpers[e.machine.id]!.ids, contains(id), reason: '$key is shown as answered: $log');
+              expect(given[key]!.fine, contains(id), reason: '$key is shown with an older answer: $log');
             }
           }
         }
@@ -202,7 +208,7 @@ void main() {
         h.loss = 0;
       }
       await Future<void>.delayed(const Duration(milliseconds: 60));
-      await d.syncAll();
+      await d.syncAfresh();
       await d.syncAll();
       check();
       for (final g in given.entries) {
@@ -213,6 +219,12 @@ void main() {
         }
         expect(g.value.fine, anyOf(contains(null), contains(kept?.id), contains(helpers[machine]!.newest[question]?['id'])),
             reason: '${g.key} is lost: $log');
+        // What the machine has is shown as answered.
+        final e = d.projects.firstWhere((e) => e.machine.id == machine), helper = helpers[machine]!;
+        final q = e.project.questions.where((q) => q.id == question).firstOrNull;
+        if (kept == null && q != null && helper.newest[question]?['wording'] == 'w${helper.wording[question]}') {
+          expect(d.standing(e, q), Standing.answered, reason: '${g.key}: $log');
+        }
       }
       d.dispose();
     }

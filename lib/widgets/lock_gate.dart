@@ -94,6 +94,7 @@ class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
   bool _locked = true, _asking = false, _covered = false, _on = true;
   String? _message;
   DateTime? _left;
+  Timer? _settled;
 
   @override
   void initState() {
@@ -105,6 +106,7 @@ class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _settled?.cancel();
     super.dispose();
   }
 
@@ -114,16 +116,24 @@ class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
     // what coming back begins with. An iPhone makes that picture at once.
     final covered = _on && state != AppLifecycleState.resumed && (state != AppLifecycleState.inactive || _covered || Platform.isIOS);
     if (covered != _covered) setState(() => _covered = covered);
+    _settled?.cancel();
     if (state == AppLifecycleState.paused) {
       _left ??= clock.now();
     } else if (state == AppLifecycleState.resumed) {
-      final left = _left;
-      _left = null;
-      if (_locked || left == null) return;
-      // Also when the clock was set back meanwhile.
-      final gone = clock.now().difference(left);
-      if (gone > LockGate.away || gone.isNegative) unawaited(_lockAgain());
+      _isBack();
+    } else if (state == AppLifecycleState.inactive && _covered && !Platform.isIOS) {
+      // On its way back, or in sight beside another app that is in use.
+      _settled = Timer(const Duration(seconds: 1), _isBack);
     }
+  }
+
+  void _isBack() {
+    final left = _left;
+    _left = null;
+    // Also when the clock was set back meanwhile.
+    final gone = left == null ? Duration.zero : clock.now().difference(left);
+    if (!_locked && (gone > LockGate.away || gone.isNegative)) unawaited(_lockAgain());
+    if (_covered) setState(() => _covered = false);
   }
 
   Future<void> _lockAgain() async {

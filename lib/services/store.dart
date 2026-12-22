@@ -18,6 +18,23 @@ class Store {
     return raw == null || raw.isEmpty ? null : jsonDecode(raw);
   }
 
+  /// Erases what can't be read, and nothing else.
+  static Future<void> eraseUnreadable() async {
+    for (final (key, read) in <(String, Future<Object?> Function())>[
+      ('machines_v1', machines),
+      ('outbox_v1', outbox),
+      ('drafts_v1', drafts),
+      ('known_hosts_v1', knownHosts),
+      ('key_v1', () => _storage.read(key: 'key_v1')),
+    ]) {
+      try {
+        await read();
+      } catch (_) {
+        await _storage.delete(key: key);
+      }
+    }
+  }
+
   static Future<void> _save(String key, Object? value) => _storage.write(key: key, value: jsonEncode(value));
 
   static Future<List<Machine>> machines() async =>

@@ -52,7 +52,7 @@ class Decisions extends ChangeNotifier {
   Map<String, Draft> _drafts = {};
   bool loaded = false;
   bool _disposed = false;
-  Timer? _draftTimer;
+  Timer? _draftTimer, _late;
   final Map<String, List<Timer>> _looks = {};
 
   MachineState state(String machine) => _states.putIfAbsent(machine, MachineState.new);
@@ -61,6 +61,7 @@ class Decisions extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     _draftTimer?.cancel();
+    _late?.cancel();
     _looks.values.expand((t) => t).forEach((t) => t.cancel());
     super.dispose();
   }
@@ -138,15 +139,20 @@ class Decisions extends ChangeNotifier {
 
   bool needsAuthor(Entry e, Question q) => standing(e, q).index <= Standing.changed.index;
 
-  /// What is still only on this phone, and not on its way at this moment.
-  List<Pending> unsent([Entry? e]) => (e == null ? outbox : pendingOf(e))
-      .where((p) => p.state == PendingState.waiting && (!state(p.machine).busy || state(p.machine).error != null))
-      .toList();
+  /// How long something may be on its way before that is said.
+  static const _soon = Duration(seconds: 10);
+
+  /// What is still only on this phone, apart from what was sent just now.
+  List<Pending> unsent([Entry? e]) => (e == null ? outbox : pendingOf(e)).where((p) {
+        final s = state(p.machine);
+        return p.state == PendingState.waiting && (!s.busy || s.error != null || clock.now().difference(p.at) >= _soon);
+      }).toList();
 
   /// Whether a question was closed, rather than missing from a file that is
-  /// being edited.
+  /// being edited. One that was explained, or asked again, is still open.
   bool closed(Entry e, String question) =>
-      pending(e, question)?.state == PendingState.closed || e.project.recent.any((c) => c.question == question);
+      pending(e, question)?.state == PendingState.closed ||
+      e.project.recent.any((c) => c.question == question && c.how != 'explained' && c.how != 'asked-again');
 
   /// Answers whose question, or whole project, was gone when they arrived.
   List<Pending> strays(Entry e) => pendingOf(e)
@@ -174,7 +180,7 @@ class Decisions extends ChangeNotifier {
       id: Pending.newId(),
       machine: e.machine.id,
       project: e.project.key,
-      at: DateTime.now(),
+      at: clock.now(),
       question: q.id,
       title: q.title,
       wording: q.wording,
@@ -188,7 +194,7 @@ class Decisions extends ChangeNotifier {
 
   /// Sends a standard prompt to the project's session.
   Future<void> ask(Entry e, String kind) => _put(
-        Pending(id: Pending.newId(), machine: e.machine.id, project: e.project.key, at: DateTime.now(), kind: kind),
+        Pending(id: Pending.newId(), machine: e.machine.id, project: e.project.key, at: clock.now(), kind: kind),
         (o) => o.machine == e.machine.id && o.project == e.project.key && o.kind == kind,
       );
 
@@ -208,6 +214,8 @@ class Decisions extends ChangeNotifier {
       rethrow;
     }
     _changed();
+    _late?.cancel();
+    if (!_disposed) _late = Timer(_soon, _changed);
     unawaited(sync(p.machine));
   }
 
@@ -247,10 +255,13 @@ class Decisions extends ChangeNotifier {
     final next = [for (final o in machines) o.id == m.id ? m : o, if (!known) m];
     await Store.saveMachines(next);
     machines = next;
+    _links[m.id]?.link.close(); // to its old address
     // It may be another computer now, which doesn't have these.
-    for (final p in outbox.where((p) => p.machine == m.id && p.state == PendingState.sent)) {
+    final sent = outbox.where((p) => p.machine == m.id && p.state == PendingState.sent).toList();
+    for (final p in sent) {
       p.state = PendingState.waiting;
     }
+    if (sent.isNotEmpty) await _saveOutbox();
     state(m.id).error = null;
     _changed();
     unawaited(sync(m.id));
@@ -261,6 +272,7 @@ class Decisions extends ChangeNotifier {
     final next = [...machines.where((o) => o.id != m.id)];
     await Store.saveMachines(next);
     machines = next;
+    _links[m.id]?.link.close();
     outbox = [...outbox.where((p) => p.machine != m.id)];
     _drafts.removeWhere((k, _) => k.startsWith('${m.id}/'));
     _states.remove(m.id);
@@ -345,14 +357,15 @@ class Decisions extends ChangeNotifier {
         ..overview = Overview(reply)
         ..at = DateTime.now()
         ..error = null;
+      // First this: without it, what was sent would seem to be gone, should
+      // the app be closed now.
+      await Store.saveOverview(id, {'at': s.at!.toIso8601String(), 'overview': reply});
       if (sent.isNotEmpty) {
         // The overview shows these now.
         outbox = [...outbox.where((p) => !sent.contains(p))];
         await _saveOutbox();
         _lookAgain(id);
       }
-      if (!machines.contains(m)) return;
-      await Store.saveOverview(id, {'at': s.at!.toIso8601String(), 'overview': reply});
     } on Stopped {
       // It starts over at once.
     } on LinkError catch (e) {

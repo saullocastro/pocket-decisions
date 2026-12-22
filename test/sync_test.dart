@@ -250,6 +250,42 @@ void main() {
     expect(d.lost.single.note, 'Yes');
   });
 
+  test('a connection that dies after login ends by itself', () async {
+    var frozen = false;
+    final proxy = await ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(proxy.close);
+    proxy.listen((a) async {
+      final b = await Socket.connect('127.0.0.1', machine.port);
+      for (final (from, to) in [(a, b), (b, a)]) {
+        to.done.ignore();
+        from.listen((data) => frozen ? null : to.add(data), onError: (Object _) {}, onDone: () => frozen ? null : to.destroy());
+      }
+    });
+    await Store.saveKnownHosts((await Store.knownHosts()).replaceAll(':${machine.port}', ':${proxy.port}'));
+    d.dispose();
+    d = Decisions(link: (m) => SshLink(m, patience: const Duration(seconds: 6), silence: const Duration(seconds: 1)));
+    await d.load();
+    await d.saveMachine(Machine(id: 'm1', hostname: '127.0.0.1', port: proxy.port, username: 'me'));
+    // Slow to begin is not dead.
+    file('slow').writeAsStringSync('');
+    await d.sync(machine.id);
+    expect(error(), isNull);
+    unawaited(d.answer(entry(), q('Q12'), Reply.agree, ''));
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    frozen = true;
+    for (var i = 0; i < 100 && d.state('m1').busy; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect('${error()}', contains('did not answer in time'));
+    expect(d.unsent(), hasLength(1));
+    file('slow').deleteSync();
+    frozen = false;
+    await d.sync(machine.id);
+    expect(error(), isNull);
+    expect(d.outbox, isEmpty);
+    expect((await there()).keys, ['Q12']);
+  });
+
   test('a connection that went dead is left at once on coming back', () async {
     // Passes everything on, until it freezes.
     var frozen = false;

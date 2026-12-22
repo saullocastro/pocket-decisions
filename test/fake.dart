@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -40,11 +42,16 @@ class FakeMachine implements Link {
   List<Map<String, dynamic>> projects = [];
   final List<Map<String, dynamic>> asked = [];
   LinkError? error;
+
+  /// While this is there, it says nothing, until the app hangs up.
+  Completer<void>? hold;
+  int hungUp = 0;
   Map<String, dynamic>? Function(Map<String, dynamic>)? reply;
 
   @override
   Future<Map<String, dynamic>> request(Map<String, dynamic> request) async {
     asked.add(request);
+    await hold?.future;
     if (error != null) throw error!;
     if (reply?.call(request) case final r?) return r;
     return switch (request['op']) {
@@ -72,7 +79,12 @@ class FakeMachine implements Link {
   }
 
   @override
-  void close() {}
+  void close() {
+    if (hold == null || hold!.isCompleted) return;
+    hungUp++;
+    hold!.completeError(Stopped());
+    hold = null;
+  }
 }
 
 final lab = Machine(id: 'm1', label: 'Lab server', hostname: 'lab.example.org', username: 'ada');

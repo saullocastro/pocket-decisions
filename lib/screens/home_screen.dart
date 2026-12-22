@@ -6,6 +6,7 @@ import '../models/machine.dart';
 import '../models/overview.dart';
 import '../models/pending.dart';
 import '../services/decisions.dart';
+import '../services/store.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/parts.dart';
 import '../widgets/scope.dart';
@@ -25,6 +26,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   static const _every = Duration(minutes: 1);
+  bool _away = false;
   Timer? _timer;
   Object? _failed;
 
@@ -53,12 +55,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _start({bool afresh = false}) {
+  void _start({Duration? age}) {
     if (!mounted) return;
     final decisions = DecisionsScope.read(context);
     _timer?.cancel();
     _timer = Timer.periodic(_every, (_) => decisions.syncAll());
-    unawaited(afresh ? decisions.syncAfresh() : decisions.syncAll());
+    unawaited(age == null ? decisions.syncAll() : decisions.syncAfresh(age));
   }
 
   @override
@@ -66,11 +68,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final decisions = DecisionsScope.read(context);
     if (!decisions.loaded) return;
     if (state == AppLifecycleState.resumed) {
-      _start(afresh: true);
+      // After a glance at the notifications, what goes well may go on.
+      _start(age: _away ? Duration.zero : const Duration(seconds: 5));
+      _away = false;
     } else if (state == AppLifecycleState.paused) {
+      _away = true;
       _timer?.cancel();
       unawaited(decisions.saveDrafts());
     }
+  }
+
+  /// For when trying again doesn't help.
+  Future<void> _erase() async {
+    final sure = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Erase what can\'t be read?'),
+        content: const Text(
+          'Try again first, also after restarting the phone. Only what can\'t be read is erased from this phone. '
+          'That may be answers that were not sent yet, your machines, or this phone\'s key: '
+          'you would then set these up again. Nothing changes on your machines.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Erase')),
+        ],
+      ),
+    );
+    if (sure != true) return;
+    try {
+      await Store.eraseUnreadable();
+    } catch (e) {
+      if (mounted) snack(context, 'Could not erase it: $e');
+    }
+    if (mounted) await _load();
   }
 
   void _open(Widget screen) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => screen));
@@ -133,7 +164,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               icon: Icons.error_outline,
               title: 'Could not read what is saved on this phone',
               message: '$_failed',
-              actions: [FilledButton(onPressed: _load, child: const Text('Try again'))],
+              actions: [
+                FilledButton(onPressed: _load, child: const Text('Try again')),
+                TextButton(onPressed: _erase, child: const Text('Erase what can\'t be read')),
+              ],
             )
           : !decisions.loaded
           ? const Center(child: CircularProgressIndicator())
@@ -170,12 +204,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                     ),
                   for (final m in decisions.machines) MachineNotice(m),
-                  if (decisions.unsent().length case final n when n > 0)
+                  if (decisions.unsent() case final left when left.isNotEmpty)
                     Notice(
                       icon: Icons.outbox_outlined,
                       text:
-                          '${count(n, 'thing', 'things')} you sent ${n == 1 ? 'is' : 'are'} still only on this phone. '
-                          'Keep the app open until ${n == 1 ? 'it is' : 'they are'} sent.',
+                          '${count(left.length, 'thing', 'things')} you sent ${left.length == 1 ? 'is' : 'are'} still only on this phone. '
+                          '${left.map((p) => p.reason).nonNulls.firstOrNull ?? 'Keep the app open until ${left.length == 1 ? 'it is' : 'they are'} sent.'}',
                     ),
                   for (final p in decisions.lost) _Lost(p),
                   for (final e in projects) _ProjectCard(e, onTap: () => _open(ProjectScreen.of(e))),

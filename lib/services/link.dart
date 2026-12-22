@@ -64,15 +64,15 @@ String setupLine(String publicKey) =>
     '>> ~/.ssh/authorized_keys)';
 
 class SshLink implements Link {
-  SshLink(this.machine);
+  SshLink(this.machine, {this.patience = const Duration(seconds: 45), this.silence = const Duration(seconds: 20)});
 
   final Machine machine;
   static const command = '~/.pocket-decisions/bin/pocket-decisions app';
   static const _most = 20 * 1024 * 1024;
 
   /// A connection that went dead says nothing: it is given up after this
-  /// long without a word.
-  static const _silence = Duration(seconds: 20);
+  /// long without a word. A busy machine may take a while to begin.
+  final Duration patience, silence;
 
   SSHClient? _client;
   bool _closed = false;
@@ -83,9 +83,15 @@ class SshLink implements Link {
     if (client != null && !client.isClosed) return client;
     UnknownHost? unknown;
     SSHClient? made;
+    final List<SSHKeyPair> identities;
+    final SSHKnownHosts known;
     try {
-      final identities = SSHKeyPair.fromPem(await Store.key());
-      final known = SSHKnownHosts.parse(await Store.knownHosts());
+      identities = SSHKeyPair.fromPem(await Store.key());
+      known = SSHKnownHosts.parse(await Store.knownHosts());
+    } catch (e) {
+      throw LinkError('Could not read this phone\'s key: $e');
+    }
+    try {
       final socket = await SSHSocket.connect(machine.hostname, machine.port, timeout: const Duration(seconds: 15));
       if (_closed) {
         socket.destroy();
@@ -146,23 +152,40 @@ class SshLink implements Link {
     }
   }
 
+  /// Ends when the machine has been silent for too long, whatever it was
+  /// that was waited for.
   Future<Map<String, dynamic>> _ask(SSHClient client, Map<String, dynamic> request) async {
-    final session = await client.execute(command).timeout(_silence);
+    final silent = Completer<Never>()..future.ignore();
+    Timer? timer;
+    void wait(Duration most) {
+      timer?.cancel();
+      timer = Timer(most, () => silent.completeError(TimeoutException(null)));
+    }
+
+    wait(patience);
+    try {
+      return await Future.any([_talk(client, request, () => wait(silence)), silent.future]);
+    } finally {
+      timer?.cancel();
+    }
+  }
+
+  Future<Map<String, dynamic>> _talk(SSHClient client, Map<String, dynamic> request, void Function() heard) async {
+    final session = await client.execute(command);
     final out = BytesBuilder(copy: false), err = BytesBuilder(copy: false);
-    final read = Future.wait([
-      session.stdout.timeout(_silence).forEach((d) {
+    session.stdin.add(Uint8List.fromList(utf8.encode(jsonEncode(request))));
+    await Future.wait([
+      session.stdin.close(),
+      session.stdout.forEach((d) {
+        heard();
         if (out.length + d.length > _most) throw LinkError('The reply of ${machine.title} is too long.');
         out.add(d);
       }),
       session.stderr.forEach((d) {
         if (err.length < 10000) err.add(d);
       }),
-    ]);
-    session.stdin.add(Uint8List.fromList(utf8.encode(jsonEncode(request))));
-    await session.stdin.close();
-    await read;
-    await session.done.timeout(_silence);
-    if (session.exitCode == null && session.exitSignal == null) throw LinkError('The connection to ${machine.title} was lost.');
+    ], eagerError: true);
+    await session.done;
     // A login script may print something first: the reply is the last line.
     final lines = utf8.decode(out.takeBytes(), allowMalformed: true).trim().split('\n');
     try {
@@ -170,6 +193,7 @@ class SshLink implements Link {
       if (reply['version'] != 1) throw const FormatException();
       return reply;
     } catch (_) {
+      if (session.exitCode == null && session.exitSignal == null) throw LinkError('The connection to ${machine.title} was lost.');
       if (session.exitCode == 127 || session.exitCode == 126) throw NoHelper(machine);
       final said = utf8.decode(err.takeBytes(), allowMalformed: true).trim().split('\n').last;
       throw LinkError('${machine.title} gave no proper answer${said.isEmpty ? '' : ': $said'}.');

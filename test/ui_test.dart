@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pocket_decisions/models/machine.dart';
 import 'package:pocket_decisions/models/overview.dart';
+import 'package:pocket_decisions/models/pending.dart';
 import 'package:pocket_decisions/services/link.dart';
 import 'package:pocket_decisions/services/store.dart';
 import 'package:pocket_decisions/version.dart';
@@ -180,6 +182,10 @@ void main() {
     await t.enterText(find.byType(TextField), 'A long new answer');
     await again();
     expect(note(t), 'A long new answer');
+    await t.enterText(find.byType(TextField), '');
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget, reason: 'to write something else');
     await tap(t, find.text('Keep it as it was'));
     expect(find.text('OLD'), findsOneWidget);
     await again();
@@ -237,10 +243,104 @@ void main() {
     await t.pumpAndSettle();
     expect(find.textContaining('Claude hasn\'t read it yet'), findsOneWidget);
     // Another computer now: it doesn't have it.
-    fake.reply = null;
+    fake.error = LinkError('away');
+    await d.saveMachine(Machine(id: 'm1', hostname: 'other', username: 'ada'));
+    expect((await Store.outbox()).single.state, PendingState.waiting);
+    fake
+      ..reply = null
+      ..error = null
+      ..asked.clear();
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(sent('answer'), hasLength(1));
+    await end(t, d);
+  });
+
+  testWidgets('says so when sending takes long, and why it was refused', (t) async {
+    final d = await start(t, fake);
+    fake.hold = Completer();
+    final e = d.projects.single;
+    await d.answer(e, e.project.questions.first, Reply.agree, '');
+    await t.pump(const Duration(seconds: 9));
+    expect(find.textContaining('only on this phone'), findsNothing);
+    await t.pump(const Duration(seconds: 2));
+    expect(d.state('m1').busy, isTrue);
+    expect(find.textContaining('1 thing you sent is still only on this phone'), findsOneWidget);
+    fake.reply = (r) => r['op'] == 'answer' ? {'version': 1, 'error': 'No space left on the disk.'} : null;
+    fake.hold!.complete();
+    await t.pumpAndSettle();
+    expect(find.textContaining('only on this phone. No space left on the disk.'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('what is taken back during a sync is not sent', (t) async {
+    final d = await start(t, fake), e = d.projects.single;
+    fake.error = LinkError('away');
+    for (final q in e.project.questions) {
+      await d.answer(e, q, Reply.agree, '');
+    }
+    await t.pump();
+    fake
+      ..error = null
+      ..asked.clear()
+      ..hold = Completer();
+    final sync = d.syncAll();
+    await t.pump();
+    await d.discard(d.outbox.last);
+    fake.hold!.complete();
+    await sync;
+    expect(sent('answer').map((a) => a['question']), ['Q12']);
+    await end(t, d);
+  });
+
+  testWidgets('a machine that is edited is asked at its new address at once', (t) async {
+    final d = await start(t, fake);
+    fake.hold = Completer();
+    unawaited(d.syncAll());
+    await t.pump();
+    fake.asked.clear();
     await d.saveMachine(Machine(id: 'm1', hostname: 'other', username: 'ada'));
     await t.pumpAndSettle();
-    expect(sent('answer'), hasLength(2));
+    expect((d.state('m1').busy, fake.asked.length), (false, 1));
+    fake.hold = Completer();
+    unawaited(d.syncAll());
+    await t.pump();
+    await d.removeMachine(d.machines.single);
+    expect(fake.hungUp, 2);
+    await end(t, d);
+  });
+
+  testWidgets('only a real absence starts a sync over', (t) async {
+    final d = await start(t, fake);
+    void go(List<AppLifecycleState> states) => states.forEach(t.binding.handleAppLifecycleStateChanged);
+    fake.hold = Completer();
+    unawaited(d.syncAll());
+    await t.pump(const Duration(seconds: 1));
+    go([AppLifecycleState.inactive, AppLifecycleState.resumed]);
+    expect(fake.hungUp, 0);
+    go([AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+    go([AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+    expect(fake.hungUp, 1);
+    await t.pumpAndSettle();
+    await end(t, d);
+  });
+
+  testWidgets('what is being written stays when an answer turns up', (t) async {
+    final d = await start(t, fake);
+    await openQuestion(t, title);
+    await tap(t, find.text('My answer'));
+    await t.enterText(find.byType(TextField), 'A long new answer');
+    fake.projects = [
+      project('bridge', 'Bridge monitoring', questions: [
+        archive()..['answer'] = {'id': 'a', 'reply': 'custom', 'note': 'OLD', 'at': '', 'stands': 'current', 'typed': true, 'delivered': false},
+      ]),
+    ];
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.text('Changing your answer'), findsOneWidget);
+    expect(note(t), 'A long new answer');
+    await tap(t, find.text('Keep it as it was'));
+    expect(find.text('OLD'), findsOneWidget);
     await end(t, d);
   });
 
@@ -269,6 +369,14 @@ void main() {
     expect(jsonEncode([for (final m in await Store.machines()) m.toJson()]), machines);
     await expectLater(Store.outbox(), throwsFormatException);
     expect((await Store.drafts()).values.single.note, 'n');
+    await tap(t, find.text('Erase what can\'t be read'));
+    await tap(t, find.text('Cancel'));
+    expect(d.loaded, isFalse);
+    await tap(t, find.text('Erase what can\'t be read'));
+    await tap(t, find.text('Erase'));
+    expect(find.text('Bridge monitoring'), findsOneWidget);
+    expect(d.outbox, isEmpty);
+    expect((await Store.drafts()).values.single.note, 'n');
     await end(t, d);
   });
 
@@ -281,7 +389,13 @@ void main() {
     await t.pump();
     await tap(t, find.text('Send'));
     await tap(t, find.text('My answer'));
-    fake.projects = [project('bridge', 'Bridge monitoring', more: {'status': 'problems', 'prompt': 'mend', 'problems': ['a code block is not closed']})];
+    fake.projects = [project('bridge', 'Bridge monitoring', more: {
+      'status': 'problems', 'prompt': 'mend', 'problems': ['a code block is not closed'], //
+      'recent': [
+        for (final (q, how) in [('Q12', 'explained'), ('Q13', 'asked-again')])
+          {'question': q, 'title': 'T', 'reply': 'explain', 'note': '', 'how': how, 'what': ''},
+      ],
+    })];
     await d.syncAll();
     await t.pumpAndSettle();
     expect(find.text('Q13 can\'t be read at the moment'), findsOneWidget);
@@ -296,7 +410,7 @@ void main() {
   });
 
   testWidgets('Send stays in sight above the keyboard', (t) async {
-    for (final (size, keyboard) in [(const Size(375, 667), 260.0), (const Size(667, 375), 200.0)]) {
+    for (final (size, keyboard) in [(const Size(375, 667), 260.0), (const Size(667, 375), 200.0), (const Size(667, 375), 260.0)]) {
       final d = await start(t, fake, size: size);
       await openQuestion(t, title);
       await tap(t, find.text('My answer'));
@@ -428,6 +542,56 @@ void main() {
       await t.binding.handlePopRoute();
       await t.pumpAndSettle();
       expect(find.text('Agree'), findsNothing);
+      await end(t, d);
+    });
+
+    testWidgets('holds against the back gesture', (t) async {
+      final d = await start(t, fake);
+      await openQuestion(t, title);
+      Future<void> gesture() async {
+        for (final (method, args) in [
+          ('startBackGesture', <String, Object?>{'touchOffset': [5.0, 300.0], 'progress': 0.0, 'swipeEdge': 0}),
+          ('commitBackGesture', null),
+        ]) {
+          await t.binding.defaultBinaryMessenger.handlePlatformMessage(
+              'flutter/backgesture', const StandardMethodCodec().encodeMethodCall(MethodCall(method, args)), (_) {});
+        }
+        await t.pumpAndSettle();
+      }
+
+      LockGate.debugAsk = () async => false;
+      go(t, leave);
+      await t.pump(const Duration(seconds: 90));
+      go(t, back);
+      await t.pumpAndSettle();
+      await gesture();
+      LockGate.debugAsk = () async => true;
+      await tap(t, find.text('Unlock'));
+      expect(find.text('Agree').hitTestable(), findsOneWidget);
+      await gesture();
+      expect(find.text('Agree'), findsNothing);
+      await end(t, d);
+    });
+
+    testWidgets('uncovers the app beside another one', (t) async {
+      final d = await start(t, fake);
+      final question = find.text('Bridge monitoring').hitTestable();
+      go(t, leave);
+      go(t, [AppLifecycleState.hidden, AppLifecycleState.inactive]);
+      await t.pump();
+      expect(question, findsNothing);
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(question, findsOneWidget);
+      LockGate.debugAsk = () async => false;
+      go(t, [AppLifecycleState.hidden, AppLifecycleState.paused]);
+      await t.pump(const Duration(seconds: 90));
+      go(t, [AppLifecycleState.hidden, AppLifecycleState.inactive]);
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(find.text('Unlock'), findsOneWidget);
+      go(t, [AppLifecycleState.resumed]);
+      await t.pump();
       await end(t, d);
     });
 
