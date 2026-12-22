@@ -65,6 +65,11 @@ class Turns {
 
   /// How long the other one has to say that it is there.
   static const _patience = Duration(seconds: 3);
+
+  /// How long the app waits at its start for a check that makes way. One that
+  /// said it is there, but was ended before it could say more, never does.
+  @visibleForTesting
+  static Duration limit = const Duration(seconds: 20);
   static ReceivePort? _port;
 
   /// The app is there from now on, and has the storage to itself when this
@@ -85,7 +90,9 @@ class Turns {
       });
     _register(port, _app);
     final other = IsolateNameServer.lookupPortByName(_check);
-    if (other != null) await _ask(other, _patience);
+    if (other != null && !await _ask(other, limit) && IsolateNameServer.lookupPortByName(_check) == other) {
+      IsolateNameServer.removePortNameMapping(_check); // nobody is there any more
+    }
   }
 
   @visibleForTesting
@@ -95,17 +102,15 @@ class Turns {
     IsolateNameServer.removePortNameMapping(_app);
   }
 
-  /// Runs [check], unless the app is there to do it. [stop] has to make it
-  /// end soon.
-  static Future<void> checkStarts(Future<void> Function() check, Future<void> Function() stop) async {
+  /// Runs [check], unless the app is there to do it. When the app starts
+  /// meanwhile this completes [halt], which has to make the check end soon.
+  static Future<void> checkStarts(Future<void> Function() check, Completer<void> halt) async {
     final over = Completer<void>();
-    var stopped = false;
     final port = ReceivePort()
       ..listen((from) async {
         if (from is! SendPort) return;
         from.send('here');
-        stopped = true;
-        unawaited(stop());
+        if (!halt.isCompleted) halt.complete();
         await over.future;
         from.send('done');
       });
@@ -114,8 +119,9 @@ class Turns {
     _register(port, _check);
     try {
       final app = IsolateNameServer.lookupPortByName(_app);
-      if (app != null && await _ask(app, _patience)) return;
-      if (!stopped) await check();
+      // The app that said it does the check may be gone, and be starting anew.
+      if (app != null && await Future.any([_ask(app, const Duration(minutes: 4)), halt.future.then((_) => true)])) return;
+      await check();
     } finally {
       over.complete();
       if (IsolateNameServer.lookupPortByName(_check) == port.sendPort) IsolateNameServer.removePortNameMapping(_check);
@@ -130,7 +136,7 @@ class Turns {
 
   /// Whether the other one was there; if so, once it has done its part. One
   /// that is gone may have left its name behind.
-  static Future<bool> _ask(SendPort other, Duration patience) async {
+  static Future<bool> _ask(SendPort other, Duration limit) async {
     final port = ReceivePort();
     final here = Completer<bool>(), done = Completer<void>();
     port.listen((m) {
@@ -139,8 +145,8 @@ class Turns {
     });
     try {
       other.send(port.sendPort);
-      if (!await here.future.timeout(patience, onTimeout: () => false)) return false;
-      await done.future.timeout(const Duration(minutes: 4), onTimeout: () {});
+      if (!await here.future.timeout(_patience, onTimeout: () => false)) return false;
+      await done.future.timeout(limit, onTimeout: () {});
       return true;
     } finally {
       port.close();
@@ -153,27 +159,28 @@ class BackgroundCheck {
   BackgroundCheck(this._make);
 
   final Decisions Function() _make;
-  Decisions? _decisions;
-  bool _stopped = false;
+  final _halt = Completer<void>();
+  Future<void>? _over;
 
-  Future<void> run() => Turns.checkStarts(_run, stop);
+  Future<void> run() => _over ??= Turns.checkStarts(_run, _halt);
 
   Future<void> _run() async {
-    if (_stopped || await Store.notifyAbout() == NotifyAbout.nothing) return;
-    final d = _decisions = _make();
+    if (_halt.isCompleted || await Store.notifyAbout() == NotifyAbout.nothing) return;
+    final d = _make();
+    unawaited(_halt.future.then((_) => d.end()));
     try {
       await d.load();
-      if (_stopped) return;
+      if (_halt.isCompleted) return;
       await d.syncAll();
-      if (!_stopped) await Herald.tell(d, seen: false);
+      if (!_halt.isCompleted) await Herald.tell(d, seen: false);
     } finally {
-      _decisions = null;
       await d.end();
     }
   }
 
+  /// Returns once nothing is under way any more: Android then ends it all.
   Future<void> stop() async {
-    _stopped = true;
-    await _decisions?.end();
+    if (!_halt.isCompleted) _halt.complete();
+    await _over;
   }
 }

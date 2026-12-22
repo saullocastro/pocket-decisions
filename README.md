@@ -35,7 +35,7 @@ A project is called what its questions file or its folder says, or what you rena
 
 ## Notifications
 
-Off until you choose *Blocking* or *All* in the settings. While the app is closed, Android starts it about every 15 minutes to ask your machines itself, so there is no server in between and nobody else is told. Android decides when exactly: less often while the phone sleeps or saves power, and on some phones not at all, unless you exempt the app from battery optimisation. On an iPhone this isn't possible in a way that could be relied on, so the app doesn't offer it there.
+Off until you choose *Blocking* or *All* in the settings. While the app is closed, Android starts it about every 15 minutes to ask your machines itself, so there is no server in between and nobody else is told. The notification says how many questions wait in which projects, also on a locked phone, but not what they ask. Android decides when exactly: less often while the phone sleeps or saves power, and on some phones not at all, unless you exempt the app from battery optimisation. On an iPhone this isn't possible in a way that could be relied on, so the app doesn't offer it there.
 
 ## The helper by hand
 
@@ -59,7 +59,7 @@ flutter test                        # the sync tests need Python with asyncssh: 
 flutter build apk
 ```
 
-The notifications are tried on an emulated phone by `tool/phone_check.py`; CI does so for each branch.
+The notifications are tried on an emulated phone by `tool/phone_check.py`; CI does so for branches named `claude/…`.
 
 `flutter test tool/screenshots_test.dart` draws every screen into `build/shots`.
 

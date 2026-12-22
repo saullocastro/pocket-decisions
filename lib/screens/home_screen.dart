@@ -85,9 +85,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (mounted) await Herald.tell(_decisions, seen: _inSight);
   }
 
-  void _seen({bool leaving = false}) {
-    if (!Background.possible || !_decisions.loaded || !(_inSight || leaving && !LockGate.shut)) return;
-    if (!leaving && _decisions.machines.any((m) => _decisions.state(m.id).busy)) return; // more is coming
+  void _seen() {
+    if (!Background.possible || !_decisions.loaded || !_inSight) return;
     unawaited(Herald.tell(_decisions, seen: true).catchError((Object e) => debugPrint('Could not keep what was seen: $e')));
   }
 
@@ -108,7 +107,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _start(age: _away ? Duration.zero : const Duration(seconds: 5));
       _away = false;
     } else if (state == AppLifecycleState.paused) {
-      _seen(leaving: true);
       _away = true;
       _timer?.cancel();
       unawaited(decisions.saveDrafts());

@@ -33,6 +33,8 @@ class Store {
       ('names_v1', names),
       ('known_hosts_v1', knownHosts),
       ('key_v1', () => _storage.read(key: 'key_v1')),
+      ('notify', notifyAbout),
+      ('told_v1', () => _storage.read(key: 'told_v1')),
     ]) {
       try {
         await read();

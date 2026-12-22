@@ -94,25 +94,37 @@ class FakeNotices implements Notices {
   final List<String> said = [];
   final List<bool> quiet = [];
   int cleared = 0;
-  bool allows = true;
+  bool allows = true, there = false;
 
   /// Fails once.
   bool broken = false;
 
+  /// Has it take as long as this.
+  Completer<void>? hold;
+
   @override
   Future<bool> allowed() async => allows;
+  @override
+  Future<bool> permitted() async => allows;
+  @override
+  Future<bool> showing() async => there;
   @override
   Future<void> show(String title, String text, {required bool quiet}) async {
     if (broken) {
       broken = false;
       throw StateError('no');
     }
+    there = true;
     said.add('$title|$text');
     this.quiet.add(quiet);
+    await hold?.future;
   }
 
   @override
-  Future<void> clear() async => cleared++;
+  Future<void> clear() async {
+    there = false;
+    cleared++;
+  }
 }
 
 final lab = Machine(id: 'm1', label: 'Lab server', hostname: 'lab.example.org', username: 'ada');

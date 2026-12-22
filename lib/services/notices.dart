@@ -24,6 +24,12 @@ abstract class Notices {
   /// Asks the author, if the phone wants that; whether they may be shown.
   Future<bool> allowed();
 
+  /// The same, without asking.
+  Future<bool> permitted();
+
+  /// Whether it is there: the author may have swiped it away.
+  Future<bool> showing();
+
   /// Takes the place of the one before, if there is one. A [quiet] one makes
   /// no sound.
   Future<void> show(String title, String text, {required bool quiet});
@@ -39,12 +45,20 @@ class PhoneNotices implements Notices {
         settings: const InitializationSettings(android: AndroidInitializationSettings('ic_notice')),
       );
 
+  AndroidFlutterLocalNotificationsPlugin? get _android =>
+      _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
+
   @override
   Future<bool> allowed() async {
     await _start();
-    final android = _plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
-    return await android?.requestNotificationsPermission() ?? false;
+    return await _android?.requestNotificationsPermission() ?? false;
   }
+
+  @override
+  Future<bool> permitted() async => await _android?.areNotificationsEnabled() ?? false;
+
+  @override
+  Future<bool> showing() async => (await _plugin.getActiveNotifications()).any((n) => n.id == _id);
 
   @override
   Future<void> show(String title, String text, {required bool quiet}) async {
@@ -107,6 +121,8 @@ class Herald {
   static Future<void> _tell(Decisions d, {required bool seen}) async {
     final about = await Store.notifyAbout();
     if (about == NotifyAbout.nothing) return;
+    // Nothing counts as told of while the phone doesn't let it be shown.
+    if (!seen && !await Notices.phone.permitted()) return;
     final before = await Store.told();
     final waiting = <String, (Entry, Question)>{};
     for (final e in d.projects) {
@@ -116,12 +132,14 @@ class Herald {
     }
     // While a file has mistakes, its questions may be missing for a moment:
     // they aren't new when they are back.
-    final unsure = [
+    final unsure = {
       for (final e in d.projects)
-        if (e.project.status != FileStatus.ok) '${e.machine.id}/${e.project.key}/',
-    ];
+        if (e.project.status != FileStatus.ok) '${e.machine.id}/${e.project.key}/': {for (final q in e.project.questions) q.id},
+    };
+    bool missing(String key) => unsure.entries.any((e) =>
+        key.startsWith(e.key) && !e.value.contains(key.substring(e.key.length).split('/').first.replaceFirst('!', '')));
     bool kept(String key) =>
-        waiting.containsKey(key) || key.endsWith('!') && waiting.containsKey(key.substring(0, key.length - 1)) || unsure.any(key.startsWith);
+        waiting.containsKey(key) || key.endsWith('!') && waiting.containsKey(key.substring(0, key.length - 1)) || missing(key);
     final of = {
       for (final e in waiting.entries)
         if (about == NotifyAbout.all || e.value.$2.needed == Needed.blocking) e.key: e.value,
@@ -136,7 +154,9 @@ class Herald {
     final words = unseen.isEmpty ? null : _words(d, unseen);
     if (words == null) {
       if (before.shown != null) await Notices.phone.clear();
-    } else if (news.isNotEmpty || (before.shown != null && before.shown != '$words')) {
+    } else if (news.isNotEmpty || before.shown == null || before.shown != '$words' && await Notices.phone.showing()) {
+      // Without news it is one that was taken away above, too early, or one
+      // that changes. The author may have swiped that away, though.
       await Notices.phone.show(words.$1, words.$2, quiet: news.isEmpty);
     }
     final next = (told: told..addAll(news), seen: seenNow, shown: words == null ? null : '$words');

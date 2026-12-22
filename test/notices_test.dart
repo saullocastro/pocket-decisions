@@ -128,6 +128,62 @@ void main() {
       expect(phone.said, hasLength(1));
     });
 
+    test('one that was taken away while a file was mended comes back, quietly', () async {
+      ask([question('Q1', 'First?', needed: 'blocking')]);
+      await look();
+      ask([], status: 'problems');
+      await look();
+      expect(phone.cleared, 1);
+      ask([question('Q1', 'First?', needed: 'blocking')]);
+      await look();
+      await look();
+      expect((phone.said.length, phone.there), (2, true));
+      expect(phone.quiet, [false, true]);
+    });
+
+    test('in a file with mistakes, one that waits again after an answer is new', () async {
+      Map<String, dynamic> q(bool answered) => question('Q1', 'First?', more: {
+            if (answered) 'answer': {'id': 'a1', 'reply': 'explain', 'note': '', 'stands': 'open'},
+          });
+      ask([q(false)], status: 'problems');
+      await look(seen: true);
+      ask([q(true)], status: 'problems');
+      await look();
+      ask([q(false)], status: 'problems');
+      await look();
+      expect(phone.said, hasLength(1));
+    });
+
+    test('one that was swiped away comes back only with something new', () async {
+      ask([question('Q1', 'First?'), question('Q2', 'Second?')]);
+      await look();
+      phone.there = false;
+      ask([question('Q2', 'Second?')]);
+      await look();
+      expect(phone.said, hasLength(1));
+      ask([question('Q2', 'Second?'), question('Q3', 'Third?')]);
+      await look();
+      expect(phone.said, hasLength(2));
+    });
+
+    test('what the phone kept back is told of once it may be', () async {
+      phone.allows = false;
+      await look();
+      expect(phone.said, isEmpty);
+      phone.allows = true;
+      await look();
+      expect(phone.said, hasLength(1));
+    });
+
+    test('one goes by what the one before has kept', () async {
+      final d = Decisions(link: (_) => fake);
+      await d.load();
+      await d.syncAll();
+      await Future.wait([Herald.tell(d, seen: false), Herald.tell(d, seen: false)]);
+      expect(phone.said, hasLength(1));
+      await d.end();
+    });
+
     test('nothing at all when it is off, or for a machine that is not there', () async {
       fake.error = LinkError('Could not reach it.');
       await look();
@@ -228,6 +284,57 @@ void main() {
       Turns.appEnds();
     });
 
+    test('does not wait for an app that is gone when a new one starts', () async {
+      final to = ReceivePort(), said = StreamIterator(to);
+      final gone = await Isolate.spawn(_dies, (to.sendPort, 'pocket-decisions-app'));
+      await said.moveNext();
+      final run = check().run();
+      await said.moveNext(); // it said that it does the check
+      gone.kill(priority: Isolate.immediate);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      final took = Stopwatch()..start();
+      await Turns.appStarts(() async {});
+      expect(took.elapsed, lessThan(const Duration(seconds: 1)));
+      await run;
+      expect(fake.asked, isEmpty);
+      Turns.appEnds();
+      to.close();
+    });
+
+    test('that is gone does not hold up the app for long, and only once', () async {
+      final before = Turns.limit;
+      Turns.limit = const Duration(milliseconds: 300);
+      addTearDown(() => Turns.limit = before);
+      final to = ReceivePort(), said = StreamIterator(to);
+      final gone = await Isolate.spawn(_dies, (to.sendPort, 'pocket-decisions-check'));
+      await said.moveNext();
+      final start = Turns.appStarts(() async {});
+      await said.moveNext();
+      gone.kill(priority: Isolate.immediate);
+      await start.timeout(const Duration(seconds: 2));
+      // Now it doesn't even say that it is there.
+      await Turns.appStarts(() async {});
+      expect(IsolateNameServer.lookupPortByName('pocket-decisions-check'), isNull);
+      Turns.appEnds();
+      to.close();
+    });
+
+    test('that Android stops while it tells ends once that is kept', () async {
+      final going = phone.hold = Completer();
+      final c = check();
+      unawaited(c.run());
+      while (phone.said.isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      var over = false;
+      final stop = c.stop().then((_) => over = true);
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(over, isFalse);
+      going.complete();
+      await stop;
+      expect((await Store.told()).told, hasLength(1));
+    });
+
     test('that Android stops ends soon', () async {
       // What was there before is not told of: the check found nothing new.
       await Store.setNotifyAbout(NotifyAbout.nothing);
@@ -241,4 +348,16 @@ void main() {
       expect(phone.said, isEmpty);
     });
   });
+}
+
+/// Stands in for the app or a check that says it is there, and no more.
+void _dies((SendPort, String) of) {
+  final port = ReceivePort();
+  IsolateNameServer.removePortNameMapping(of.$2);
+  IsolateNameServer.registerPortWithName(port.sendPort, of.$2);
+  port.listen((from) {
+    (from as SendPort).send('here');
+    of.$1.send('asked');
+  });
+  of.$1.send('there');
 }

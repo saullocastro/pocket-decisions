@@ -15,18 +15,37 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObserver {
   bool? _lock;
   bool _canAsk = true;
   NotifyAbout? _about;
+  bool _permitted = true;
 
   @override
   void initState() {
     super.initState();
     Store.lock().then((v) => mounted ? setState(() => _lock = v) : null, onError: (Object _) {});
-    if (Background.possible) Store.notifyAbout().then((v) => mounted ? setState(() => _about = v) : null, onError: (Object _) {});
+    if (Background.possible) {
+      // What can't be read is as good as off.
+      Store.notifyAbout().catchError((Object _) => NotifyAbout.nothing).then((v) => mounted ? setState(() => _about = v) : null);
+      WidgetsBinding.instance.addObserver(this);
+      _look();
+    }
     LockGate.phoneCanAsk().then((v) => mounted ? setState(() => _canAsk = v) : null);
   }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _look(); // maybe from the phone's settings
+  }
+
+  void _look() => Notices.phone.permitted().then((v) => mounted ? setState(() => _permitted = v) : null, onError: (Object _) {});
 
   Future<void> _save(Future<void> Function() step) async {
     try {
@@ -50,7 +69,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } else if (decisions.loaded) {
       await Herald.tell(decisions, seen: true); // only what comes from now on
     }
-    if (mounted) setState(() => _about = about);
+    if (!mounted) return;
+    setState(() => _about = about);
+    _look();
   }
 
   @override
@@ -106,6 +127,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       onSelectionChanged: (s) => _save(() => _notify(s.first)),
                     ),
                   ),
+                  if (!_permitted && _about != NotifyAbout.nothing)
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'The phone doesn\'t let this app show notifications.',
+                            style: text.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.error),
+                          ),
+                        ),
+                        TextButton(onPressed: () => _save(() => _notify(_about!)), child: const Text('Allow')),
+                      ],
+                    ),
                   const SizedBox(height: 8),
                   Text(
                     'While the app is closed, it looks about every 15 minutes, less often while the phone sleeps. '

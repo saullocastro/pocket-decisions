@@ -697,6 +697,25 @@ void main() {
       await end(t, d);
     });
 
+    testWidgets('say when the phone does not let them be shown', (t) async {
+      final d = await start(t, fake, saved: {'notify': 'all'});
+      final kept = find.textContaining('let this app show');
+      await tap(t, find.byTooltip('Settings'));
+      expect(kept, findsNothing);
+      phone.allows = false; // in the phone's settings
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      await t.pumpAndSettle();
+      expect(kept, findsOneWidget);
+      await tap(t, find.text('Allow'));
+      expect(find.textContaining('First allow notifications'), findsOneWidget);
+      phone.allows = true;
+      await tap(t, find.text('Allow'));
+      expect(kept, findsNothing);
+      await end(t, d);
+    });
+
     testWidgets('are not told of when the app shows them', (t) async {
       final d = await start(t, fake, saved: {'notify': 'all'});
       expect(scheduled, [true]);
