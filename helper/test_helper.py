@@ -628,7 +628,7 @@ class Sessions(Helper):
     def other(self, name):
         """Lets it run as a claude of its own."""
         p = subprocess.Popen(["sleep", "60"]); self.addCleanup(lambda: (p.kill(), p.wait()))
-        self.write("{}", self.home + "/.claude/sessions/%d.json" % p.pid)
+        os.makedirs(self.home + "/.claude/sessions", exist_ok=True); self.write("{}", self.home + "/.claude/sessions/%d.json" % p.pid)
         with open("/proc/%d/stat" % p.pid) as f: self.change(name, pid=p.pid, pid_start=f.read().rsplit(")", 1)[1].split()[19])
 
     def test_a_second_one_does_not_inherit_the_questions(self):
@@ -641,6 +641,25 @@ class Sessions(Helper):
         self.assertIn("Another session", json.dumps(self.hook("edit", session="s2", tool_input={"file_path": self.file}))); self.assertTrue(self.owns("fork"))
         # The one that asked is used again.
         self.hook("prompt"); self.assertTrue(self.owns("s1"))
+
+    def test_one_that_is_closed_and_resumed_keeps_its_questions(self):
+        self.alive("s1"); self.other("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.app(**self.answer())
+        def busy(): self.hook("prompt", session="s2"); self.hook("stop", session="s2")
+        self.hook("end"); busy(); self.hook("start", session="s2", source="compact"); busy()
+        self.assertTrue(self.owns("s1")); self.assertIn("isn't running", self.listed()["trouble"])
+        self.hook("start", source="resume"); self.assertTrue(self.owns("s1")); self.assertNotIn("isn't running", self.listed()["trouble"] or "")
+        # The other may be told to take over, or be started again.
+        self.hook("end"); self.assertNotIn("Another session", json.dumps(self.hook("edit", session="s2", tool_input={"file_path": self.file}))); self.assertTrue(self.owns("s2"))
+        self.hook("start", source="resume"); self.assertTrue(self.owns("s2")); self.hook("end", session="s2"); self.hook("start", source="resume"); self.assertTrue(self.owns("s1"))
+        # Without a file, nobody asked anything.
+        self.hook("start", session="s3", source="startup"); self.other("s3"); self.hook("end"); os.unlink(self.file); self.hook("prompt", session="s3"); self.assertTrue(self.owns("s3"))
+
+    def test_one_that_took_up_another_file(self):
+        self.hook("start"); self.other("s1"); topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic); self.hook("edit", tool_input={"file_path": topic})
+        self.app(**self.answer()); main = lambda: next(p for p in self.app(op="list")["projects"] if p["file"] == self.file)
+        self.assertIn("no session is running", main()["trouble"])
+        self.assertIn("go in " + self.file, json.dumps(self.hook("start", session="s2", source="startup"))); self.other("s2")
+        self.assertEqual(json.loads(self.read(self.home + "/.pocket-decisions/projects/%s/info.json" % main()["key"]))["owner"], "s2"); self.assertNotIn("no session", main()["trouble"] or "")
 
     def test_the_background_one_started_before_the_other_was_known_to_have_left(self):
         self.alive("s1"); self.note(); self.background("fork", source="fork"); self.other("fork"); self.assertTrue(self.owns("s1"))
