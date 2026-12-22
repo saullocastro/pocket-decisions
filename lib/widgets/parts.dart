@@ -6,6 +6,7 @@ import '../models/pending.dart';
 import '../screens/machine_setup_screen.dart';
 import '../services/decisions.dart';
 import '../services/link.dart';
+import '../services/store.dart';
 import 'scope.dart';
 
 String ago(DateTime at) {
@@ -114,6 +115,13 @@ class MachineNotice extends StatelessWidget {
       actions: [
         if (e is UnknownHost)
           TextButton(onPressed: () => trustHost(context, e), child: const Text('Check the key'))
+        else if (e is KeyUnreadable)
+          TextButton(
+            onPressed: () async {
+              if (await eraseUnreadable(context)) await decisions.sync(machine.id);
+            },
+            child: const Text('Erase it'),
+          )
         else if (setup && (e is KeyRefused || e is NoHelper))
           TextButton(
             onPressed: () => Navigator.push(
@@ -125,6 +133,35 @@ class MachineNotice extends StatelessWidget {
         TextButton(onPressed: s.busy ? null : () => decisions.sync(machine.id), child: const Text('Try again')),
       ],
     );
+  }
+}
+
+/// For when trying again doesn't help. Says whether it is done.
+Future<bool> eraseUnreadable(BuildContext context) async {
+  final sure = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Erase what can\'t be read?'),
+      content: const SingleChildScrollView(
+        child: Text(
+          'Try again first, also after restarting the phone. Only what can\'t be read is erased from this phone, '
+          'which may be all of it: answers that were not sent yet, your machines, and this phone\'s key. '
+          'You would then set these up again. Nothing changes on your machines.',
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+        TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Erase')),
+      ],
+    ),
+  );
+  if (sure != true) return false;
+  try {
+    await Store.eraseUnreadable();
+    return true;
+  } catch (e) {
+    if (context.mounted) snack(context, 'Could not erase it. Clearing the app\'s storage in the phone\'s settings may help. ($e)');
+    return false;
   }
 }
 

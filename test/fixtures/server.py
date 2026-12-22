@@ -11,6 +11,7 @@ limited to one command. While HOME_DIR/<name> exists:
     nohelper   says that there is no such command
     noise      a login script prints something first
     slow       takes 3 seconds more to answer
+    drip       says something every second, 4 times, before it does
     deaf       takes the request and hangs up without a reply, once
 """
 import asyncio
@@ -55,6 +56,9 @@ async def run(process):
     out, _ = await helper.communicate(request)
     if there("slow"):
         await asyncio.sleep(3)
+    for i in range(4 if there("drip") else 0):
+        process.stdout.write(b"Still busy\n")
+        await asyncio.sleep(1)
     if there("deaf"):
         os.unlink(os.path.join(HOME, "deaf"))
         return process.get_extra_info("connection").abort()

@@ -6,7 +6,6 @@ import '../models/machine.dart';
 import '../models/overview.dart';
 import '../models/pending.dart';
 import '../services/decisions.dart';
-import '../services/store.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/parts.dart';
 import '../widgets/scope.dart';
@@ -78,30 +77,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  /// For when trying again doesn't help.
   Future<void> _erase() async {
-    final sure = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Erase what can\'t be read?'),
-        content: const Text(
-          'Try again first, also after restarting the phone. Only what can\'t be read is erased from this phone. '
-          'That may be answers that were not sent yet, your machines, or this phone\'s key: '
-          'you would then set these up again. Nothing changes on your machines.',
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Erase')),
-        ],
-      ),
-    );
-    if (sure != true) return;
-    try {
-      await Store.eraseUnreadable();
-    } catch (e) {
-      if (mounted) snack(context, 'Could not erase it: $e');
-    }
-    if (mounted) await _load();
+    if (await eraseUnreadable(context) && mounted) await _load();
   }
 
   void _open(Widget screen) => Navigator.push(context, MaterialPageRoute<void>(builder: (_) => screen));

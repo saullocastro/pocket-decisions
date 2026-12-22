@@ -18,7 +18,8 @@ class Store {
     return raw == null || raw.isEmpty ? null : jsonDecode(raw);
   }
 
-  /// Erases what can't be read, and nothing else.
+  /// Erases what can't be read, and nothing else. Only if Android has lost
+  /// the key to all of it, and can't even delete, everything goes.
   static Future<void> eraseUnreadable() async {
     for (final (key, read) in <(String, Future<Object?> Function())>[
       ('machines_v1', machines),
@@ -30,9 +31,14 @@ class Store {
       try {
         await read();
       } catch (_) {
-        await _storage.delete(key: key);
+        try {
+          await _storage.delete(key: key);
+        } catch (_) {
+          await const FlutterSecureStorage(aOptions: AndroidOptions(resetOnError: true)).read(key: key);
+        }
       }
     }
+    _key = null;
   }
 
   static Future<void> _save(String key, Object? value) => _storage.write(key: key, value: jsonEncode(value));

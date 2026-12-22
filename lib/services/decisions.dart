@@ -123,7 +123,9 @@ class Decisions extends ChangeNotifier {
 
   Standing standing(Entry e, Question q) {
     final p = pending(e, q.id);
-    if (p != null && p.state != PendingState.closed) {
+    // Once the overview shows the answer itself, that is what counts.
+    final shown = p?.state == PendingState.sent && q.answer?.id == p?.id;
+    if (p != null && p.state != PendingState.closed && !shown) {
       // One that was sent for another wording than the one now shown is
       // for the machine to judge; it says "changed" if it is refused.
       return switch (p.state) {
@@ -360,6 +362,7 @@ class Decisions extends ChangeNotifier {
       // First this: without it, what was sent would seem to be gone, should
       // the app be closed now.
       await Store.saveOverview(id, {'at': s.at!.toIso8601String(), 'overview': reply});
+      if (!machines.contains(m)) return; // the new address doesn't have them
       if (sent.isNotEmpty) {
         // The overview shows these now.
         outbox = [...outbox.where((p) => !sent.contains(p))];

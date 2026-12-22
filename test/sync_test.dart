@@ -263,11 +263,11 @@ void main() {
     });
     await Store.saveKnownHosts((await Store.knownHosts()).replaceAll(':${machine.port}', ':${proxy.port}'));
     d.dispose();
-    d = Decisions(link: (m) => SshLink(m, patience: const Duration(seconds: 6), silence: const Duration(seconds: 1)));
+    d = Decisions(link: (m) => SshLink(m, patience: const Duration(seconds: 2)));
     await d.load();
     await d.saveMachine(Machine(id: 'm1', hostname: '127.0.0.1', port: proxy.port, username: 'me'));
-    // Slow to begin is not dead.
-    file('slow').writeAsStringSync('');
+    // Slow is not dead.
+    file('drip').writeAsStringSync('');
     await d.sync(machine.id);
     expect(error(), isNull);
     unawaited(d.answer(entry(), q('Q12'), Reply.agree, ''));
@@ -278,7 +278,7 @@ void main() {
     }
     expect('${error()}', contains('did not answer in time'));
     expect(d.unsent(), hasLength(1));
-    file('slow').deleteSync();
+    file('drip').deleteSync();
     frozen = false;
     await d.sync(machine.id);
     expect(error(), isNull);

@@ -223,7 +223,7 @@ void main() {
     await openQuestion(t, title);
     await tap(t, find.text('Explain more'));
     await t.enterText(find.byType(TextField), 'Why?');
-    FlutterSecureStoragePlatform.instance = _Full(FlutterSecureStoragePlatform.instance);
+    _Odd.use().onWrite = _Odd.full;
     await tap(t, find.text('Send'));
     expect(find.textContaining('Could not save'), findsOneWidget);
     expect(note(t), 'Why?');
@@ -253,6 +253,71 @@ void main() {
     await d.syncAll();
     await t.pumpAndSettle();
     expect(sent('answer'), hasLength(1));
+    await end(t, d);
+  });
+
+  testWidgets('erases a key that can\'t be read, or everything if need be', (t) async {
+    for (final deletes in [true, false]) {
+      fake.error = KeyUnreadable('bad');
+      final d = await start(t, fake);
+      final inner = FlutterSecureStoragePlatform.instance, odd = _Odd.use();
+      var bad = true;
+      odd
+        ..onRead = (key, options) async {
+          if (bad && options['resetOnError'] == 'true') {
+            bad = false;
+            await inner.deleteAll(options: options);
+          }
+          if (bad && (key == 'key_v1' || !deletes)) throw PlatformException(code: 'bad');
+        }
+        ..onDelete = (key) async {
+          if (!deletes) throw PlatformException(code: 'bad');
+          if (key == 'key_v1') bad = false;
+        };
+      fake.error = KeyRefused(lab);
+      await tap(t, find.text('Erase it'));
+      await tap(t, find.text('Erase'));
+      expect(find.textContaining('Could not erase'), findsNothing);
+      expect(await Store.key(), contains('PRIVATE KEY'));
+      expect(await Store.machines(), deletes ? hasLength(1) : isEmpty);
+      if (deletes) expect(find.text('Set up'), findsOneWidget);
+      await end(t, d);
+    }
+  });
+
+  testWidgets('an answer sent while its machine is edited reaches the new one', (t) async {
+    final d = await start(t, fake), e = d.projects.single;
+    Future<void>? edited;
+    _Odd.use().onWrite = (key) async {
+      if (key != 'overview_m1' || edited != null) return;
+      edited = d.saveMachine(Machine(id: 'm1', hostname: 'other', username: 'ada'));
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    };
+    await d.answer(e, e.project.questions.first, Reply.agree, '');
+    await t.pumpAndSettle(const Duration(milliseconds: 10));
+    await edited;
+    await t.pumpAndSettle();
+    expect(sent('answer'), hasLength(2));
+    expect(d.outbox, isEmpty);
+    await end(t, d);
+  });
+
+  testWidgets('an answer to an earlier wording is no answer, whatever can be saved', (t) async {
+    final d = await start(t, fake), e = d.projects.single;
+    _Odd.use().onWrite = (key) async => key == 'overview_m1' ? await _Odd.full() : null;
+    fake.reply = (r) {
+      if (r['op'] != 'answer') return null;
+      fake.projects = [
+        project('bridge', 'Bridge monitoring', questions: [
+          archive()..['answer'] = {'id': r['id'], 'reply': 'agree', 'note': '', 'at': '', 'stands': 'changed', 'typed': false, 'delivered': false},
+        ]),
+      ];
+      return null;
+    };
+    await d.answer(e, e.project.questions.first, Reply.agree, '');
+    await t.pumpAndSettle();
+    expect(d.outbox.single.state, PendingState.sent);
+    expect(d.waiting(d.projects.single), hasLength(1));
     await end(t, d);
   });
 
@@ -347,8 +412,12 @@ void main() {
   testWidgets('of two answers at once, only the one that failed is taken back', (t) async {
     final d = await start(t, fake), e = d.projects.single;
     fake.error = LinkError('away');
-    final full = _Full(FlutterSecureStoragePlatform.instance, once: true);
-    FlutterSecureStoragePlatform.instance = full;
+    var refused = false;
+    _Odd.use().onWrite = (_) async {
+      if (refused) return;
+      refused = true;
+      await _Odd.full();
+    };
     final first = d.answer(e, e.project.questions[0], Reply.agree, ''), second = d.answer(e, e.project.questions[1], Reply.agree, '');
     await expectLater(first, throwsA(anything));
     await second;
@@ -676,26 +745,36 @@ void main() {
   });
 }
 
-/// A phone without room for more.
-class _Full extends FlutterSecureStoragePlatform {
-  _Full(this.inner, {this.once = false});
-  final bool once;
-  bool _refused = false;
+/// The phone's storage, with something happening before each step.
+class _Odd extends FlutterSecureStoragePlatform {
+  _Odd(this.inner);
   final FlutterSecureStoragePlatform inner;
+  Future<void> Function(String key)? onWrite, onDelete;
+  Future<void> Function(String key, Map<String, String> options)? onRead;
+
+  static _Odd use() => FlutterSecureStoragePlatform.instance = _Odd(FlutterSecureStoragePlatform.instance);
+  static Future<void> full([Object? _]) async => throw PlatformException(code: 'full');
+
   @override
-  Future<void> write({required String key, required String value, required Map<String, String> options}) =>
-      once && _refused ? inner.write(key: key, value: value, options: options) : _refuse();
-  Future<void> _refuse() {
-    _refused = true;
-    return Future.error(PlatformException(code: 'full'));
+  Future<void> write({required String key, required String value, required Map<String, String> options}) async {
+    await onWrite?.call(key);
+    await inner.write(key: key, value: value, options: options);
   }
 
   @override
-  Future<String?> read({required String key, required Map<String, String> options}) => inner.read(key: key, options: options);
+  Future<String?> read({required String key, required Map<String, String> options}) async {
+    await onRead?.call(key, options);
+    return inner.read(key: key, options: options);
+  }
+
+  @override
+  Future<void> delete({required String key, required Map<String, String> options}) async {
+    await onDelete?.call(key);
+    await inner.delete(key: key, options: options);
+  }
+
   @override
   Future<bool> containsKey({required String key, required Map<String, String> options}) => inner.containsKey(key: key, options: options);
-  @override
-  Future<void> delete({required String key, required Map<String, String> options}) => inner.delete(key: key, options: options);
   @override
   Future<void> deleteAll({required Map<String, String> options}) => inner.deleteAll(options: options);
   @override

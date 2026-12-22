@@ -21,6 +21,11 @@ class Stopped extends LinkError {
   Stopped() : super('Stopped.');
 }
 
+/// This phone's own key is there, but can't be read.
+class KeyUnreadable extends LinkError {
+  KeyUnreadable(Object e) : super('Could not read this phone\'s key: $e');
+}
+
 /// The machine doesn't accept this phone's key (yet).
 class KeyRefused extends LinkError {
   KeyRefused(Machine m) : super('${m.title} doesn\'t accept this phone\'s key yet.');
@@ -64,15 +69,15 @@ String setupLine(String publicKey) =>
     '>> ~/.ssh/authorized_keys)';
 
 class SshLink implements Link {
-  SshLink(this.machine, {this.patience = const Duration(seconds: 45), this.silence = const Duration(seconds: 20)});
+  SshLink(this.machine, {this.patience = const Duration(seconds: 45)});
 
   final Machine machine;
   static const command = '~/.pocket-decisions/bin/pocket-decisions app';
   static const _most = 20 * 1024 * 1024;
 
   /// A connection that went dead says nothing: it is given up after this
-  /// long without a word. A busy machine may take a while to begin.
-  final Duration patience, silence;
+  /// long without a word. A busy machine may take a while.
+  final Duration patience;
 
   SSHClient? _client;
   bool _closed = false;
@@ -89,7 +94,7 @@ class SshLink implements Link {
       identities = SSHKeyPair.fromPem(await Store.key());
       known = SSHKnownHosts.parse(await Store.knownHosts());
     } catch (e) {
-      throw LinkError('Could not read this phone\'s key: $e');
+      throw KeyUnreadable(e);
     }
     try {
       final socket = await SSHSocket.connect(machine.hostname, machine.port, timeout: const Duration(seconds: 15));
@@ -157,14 +162,14 @@ class SshLink implements Link {
   Future<Map<String, dynamic>> _ask(SSHClient client, Map<String, dynamic> request) async {
     final silent = Completer<Never>()..future.ignore();
     Timer? timer;
-    void wait(Duration most) {
+    void wait() {
       timer?.cancel();
-      timer = Timer(most, () => silent.completeError(TimeoutException(null)));
+      timer = Timer(patience, () => silent.completeError(TimeoutException(null)));
     }
 
-    wait(patience);
+    wait();
     try {
-      return await Future.any([_talk(client, request, () => wait(silence)), silent.future]);
+      return await Future.any([_talk(client, request, wait), silent.future]);
     } finally {
       timer?.cancel();
     }
