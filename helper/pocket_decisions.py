@@ -234,7 +234,7 @@ class Lock:
     def __enter__(self):
         private()
         os.makedirs(os.path.dirname(self.path), mode=0o700, exist_ok=True)
-        start, seen = time.time(), None
+        start, seen, looks = time.time(), None, 0
         while True:
             try:
                 os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
@@ -247,9 +247,11 @@ class Lock:
             except OSError:
                 continue
             if this != seen:
-                seen, since = this, time.time()
-            elif time.time() - since > 5:
+                seen, looks = this, 0
+            looks += 1
+            if looks > 250:
                 # It is held for milliseconds: this one's holder was killed.
+                # Counted, as time also passes while this process is stopped.
                 remove(self.path)
                 continue
             if time.time() - start > 20:
@@ -298,7 +300,7 @@ def choose(path, on=True):
         if not os.path.isdir(folder):
             raise Trouble("There is no folder %s." % path)
         # They would take in every other project.
-        if folder in ("/", os.path.realpath(os.path.expanduser("~"))):
+        if (os.path.realpath(os.path.expanduser("~")) + "/").startswith(folder.rstrip("/") + "/"):
             raise Trouble("%s is no project: choose a folder inside it." % path)
         if not folder.isprintable():
             raise Trouble("The folder's name has characters that can't be shown.")
@@ -380,6 +382,7 @@ class Project:
         question that can't be told from another is marked stuck."""
         self.text = text = read(self.inside(self.file))
         head, questions, problems = parse(text or "") if text is not None else ({}, [], [])
+        self.gone = []
         try:
             closed = self.decided()
         except Trouble as e:
@@ -394,8 +397,14 @@ class Project:
         if not broken(problems):
             for id, title in sorted(load(self.path("known.json"), {}).items()):
                 if id not in ids and id not in closed:
-                    problems.append((1, '%s ("%s") disappeared: put it back, or close it with applied or withdraw' % (id, short(title, 60))))
-        return head, questions, problems
+                    self.gone.append((1, '%s ("%s") disappeared: put it back, or close it with applied or withdraw' % (id, short(title, 60))))
+        return head, questions, problems + self.gone
+
+    def to_tell(self, head, problems):
+        """The problems to tell Claude of. A file in an older layout is left
+        alone until the author says when to convert it; but a question that
+        was there and is gone always counts."""
+        return problems if head.get("format") else self.gone
 
     def remember(self, questions):
         """Notes the open questions, to notice one that disappears."""
@@ -441,7 +450,7 @@ class Project:
             if not a["closed"] and a["delivered"]:
                 if a["stands"] == "closed":
                     a["closed"] = {"how": "too-late", "what": "", "at": a["at"]}
-                elif a["reply"] == "explain" and same and a["delivered"]["wording"] not in [q["wording"] for q in same]:
+                elif a["reply"] == "explain" and same and a["delivered"]["wording"] and a["delivered"]["wording"] not in [q["wording"] for q in same]:
                     a["closed"] = {"how": "explained", "what": "", "at": a["at"]}
         return sorted(newest.values(), key=lambda a: a["received"])
 
@@ -495,6 +504,8 @@ class Project:
                     continue  # Claude is editing it
                 if id not in closed:
                     replace(self.decided_file, (decided_text or "# Decided questions").rstrip() + nl * 2 + block.rstrip() + nl * 2 + ending.strip().replace("\n", nl) + nl)
+                    if read(self.file) != text:
+                        continue  # edited just now: the second half is left, as above
                 replace(self.file, (before.rstrip() + nl * 2 + after).rstrip() + nl)
                 self.remember(parse(after)[1])
                 return q
@@ -621,6 +632,24 @@ def background(claude):
     return False
 
 
+AGENT_VIEW = ("this session is in Claude Code's agent view (the left arrow key opens it), where a pane can show any session; mention your answers there, "
+              "or start Claude again in the pane")
+
+
+def parked(claude):
+    """Whether the terminal of this Claude was given to the agent view, and may
+    show any session. Claude Code notes that for itself; when it can't be read,
+    better not to type."""
+    folder = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    try:
+        with open(os.path.join(folder, "sessions", "%d.json" % claude), encoding="utf-8") as f:
+            return bool(json.load(f).get("parkedJobId"))
+    except (IOError, OSError) as e:
+        return not isinstance(e, FileNotFoundError)
+    except (ValueError, AttributeError):
+        return True  # being written
+
+
 def everyone():
     """What is known of all sessions."""
     folder = os.path.join(HOME, "sessions")
@@ -674,20 +703,25 @@ def update_session(data, **changes):
 
 def claim(session, project):
     """Whether the project is the session's to look after: it is unless
-    another one does. One in the background makes way for one in a terminal."""
-    owner = project.info().get("owner")
-    if owner and owner != session["id"]:
-        other = load(session_path(owner)) or {}
+    another one does. One in the background makes way for one in a terminal,
+    but not in the middle of its work."""
+    if project.info().get("owner") == session["id"]:
+        return True
+    with Lock(project.path("owner")):
+        other = load(session_path(project.info().get("owner") or "")) or {}
         if (alive(other) and other.get("state") != "moved" and not same_process(other, session)
-                and not (other.get("background") and not session.get("background"))):
+                and not (other.get("background") and not session.get("background") and other.get("state") != "working")):
             return False
-    project.register(owner=session["id"])
+        project.register(owner=session["id"])
     return True
 
 
 def file_of(session):
     """Its questions file: the one it wrote, or else the folder's main one."""
-    return session.get("file") or os.path.join(folder_of(session["dir"]) or os.path.realpath(session["dir"]), MAIN)
+    folder, file = folder_of(session["dir"]), session.get("file")
+    if file and folder in (None, os.path.dirname(file)):
+        return file
+    return os.path.join(folder or os.path.realpath(session["dir"]), MAIN)
 
 
 def own_project(session):
@@ -744,10 +778,28 @@ def complaint(project, problems):
     return "\n".join(lines)
 
 
-def introduction(session, project):
+OLDER = """The file there now is in an older layout. Leave it as it is, and add to it in its own way, until the author asks you to convert it.
+
+"""
+
+
+def older(file):
+    try:
+        text = read(file)
+        return bool((text or "").strip()) and not parse(text)[0].get("format")
+    except (Trouble, OSError):
+        return False
+
+
+def told_of(project):
+    """What a session was introduced to: another file asks for it again."""
+    return project.file if project else "other"
+
+
+def introduction(session, project, converting=False):
     """The layout and the commands."""
     file = project.file if project else os.path.join(os.path.dirname(file_of(session)), "QUESTION_TO_AUTHOR.<topic>.md")
-    return ABOUT % {"first": "" if project else OTHER % file_of(session), "file": file, "command": command(file),
+    return ABOUT % {"first": OTHER % file_of(session) if not project else OLDER if not converting and older(file) else "", "file": file, "command": command(file),
                     "decided": os.path.basename(file).replace("QUESTION_TO_AUTHOR", "QUESTIONS_DECIDED")}
 
 
@@ -788,7 +840,7 @@ def on_start(data):
     texts = [introduction(session, project)]
     waiting = project.open_answers() if project else []
     if source in ("startup", "clear"):
-        for a in waiting:  # it knows nothing of what an earlier one was told
+        for a in waiting + (project.asks() if project else []):  # it knows nothing of what an earlier one was told
             remove(project.path("typed", a["id"]))
             remove(project.path("delivered", a["id"]))
     elif any(a["delivered"] for a in waiting):
@@ -799,7 +851,7 @@ def on_start(data):
     if left:
         texts.append("No session looks after %s in %s now. If you go on with that work, edit that file: it is then yours." % (", ".join(left), folder))
     context("SessionStart", "\n\n".join(texts))
-    update_session(data, introduced=True)
+    update_session(data, introduced=told_of(project))
 
 
 LINE = "I answered %s in Pocket Decisions: read my answers and carry them out."
@@ -828,19 +880,43 @@ def prompt_text(kind, file):
     return PROMPTS[kind][2] % {"file": file, "decided": os.path.basename(file).replace("QUESTION_TO_AUTHOR", "QUESTIONS_DECIDED")} + CHECK + command(file, "check")
 
 
+def ours(text):
+    """Whether this line, without spaces, is one that is typed here."""
+    return (text in [squeezed(v[1]) for v in PROMPTS.values()]
+            or bool(re.fullmatch("Q[Q0-9,and]+".join(re.escape(squeezed(part)) for part in LINE.split("%s")), text)))
+
+
+def astray(line, session):
+    """Projects for whose own session this line was typed a moment ago, but it
+    came out in [session]: the pane showed another than was thought. Nothing
+    more is typed there."""
+    found = []
+    for project in [p for folder in chosen() for p in projects_in(folder)]:
+        items = project.asks() + project.open_answers()
+        if any(squeezed(a["typed"].get("line") or "") == line and time.time() - (a["typed"].get("at") or 0) < 60 for a in items):
+            found.append((project, project.info().get("owner")))
+    if any(owner == session["id"] for _, owner in found):
+        return False
+    for project, owner in found:
+        project.register(trouble=AGENT_VIEW)
+        if owner and os.path.exists(session_path(owner)):
+            update_session({"session_id": owner}, state="moved")
+    return bool(found)
+
+
 def on_prompt(data):
     session = update_session(data, state="working")
     project = own_project(session)
-    typed = " ".join(str(data.get("prompt", "")).split())
-    kind = next((k for k in PROMPTS if PROMPTS[k][1] == typed), None)
+    typed = squeezed(str(data.get("prompt", "")))
+    kind = next((k for k in PROMPTS if squeezed(PROMPTS[k][1]) == typed), None)
     texts = []
-    if folder_of(session["dir"]) and (kind or not session.get("introduced")):
-        texts.append(introduction(session, project))
-    if kind or re.fullmatch("Q[Q0-9, and]+".join(map(re.escape, LINE.split("%s"))), typed):
+    if folder_of(session["dir"]) and (kind or session.get("introduced") != told_of(project)):
+        texts.append(introduction(session, project, kind == "convert"))
+    if ours(typed):
         asks = [a for a in project.asks() if a["kind"] == kind] if project else []
-        if not project or not (asks if kind else project.open_answers()):
+        if astray(typed, session) or not project or not (asks if kind else project.open_answers()):
             # The last guard against telling the wrong session.
-            say(json.dumps({"decision": "block", "reason": "Pocket Decisions typed this, but it has nothing for this session."}))
+            say(json.dumps({"decision": "block", "reason": "Pocket Decisions typed this, but it is not for this session. Please delete it from the prompt."}))
             update_session(data, state="idle")
             return
         for a in asks:
@@ -848,7 +924,7 @@ def on_prompt(data):
         texts.append(prompt_text(kind, project.file) if kind else "To read them: " + command(project.file, "answers"))
     context("UserPromptSubmit", "\n\n".join(texts))
     if texts:
-        update_session(data, introduced=True)
+        update_session(data, introduced=told_of(project))
 
 
 def on_edit(data):
@@ -859,11 +935,17 @@ def on_edit(data):
     session = update_session(data)
     if os.path.dirname(project.file) != folder_of(session["dir"]):
         return
+    texts = []
     if claim(session, project):
-        update_session(data, file=project.file)
+        update_session(data, file=project.file, introduced=session.get("introduced") and project.file)
+    else:
+        texts.append("Another session looks after %s, and only that one is told of the answers. Unless the author asked you to edit it, "
+                     "undo that and use a file of your own, QUESTION_TO_AUTHOR.<topic>.md." % project.file)
     head, questions, problems = project.questions()
-    if problems and head.get("format"):
-        context("PostToolUse", complaint(project, problems))
+    problems = project.to_tell(head, problems)
+    if problems:
+        texts.append(complaint(project, problems))
+    context("PostToolUse", "\n\n".join(texts))
     project.remember(questions)
 
 
@@ -873,15 +955,14 @@ def on_stop(data):
     if project and not data.get("stop_hook_active"):
         head, questions, problems = project.questions()
         project.remember(questions)
-        if not head.get("format"):
-            problems = []  # an older layout: the author says when to convert it
+        problems = project.to_tell(head, problems)
         # Once for each state of the file, not after every turn.
         mark = hashlib.sha256(json.dumps(problems).encode()).hexdigest()
         if problems and project.info().get("told") != mark:
             project.register(told=mark)
-            text = [complaint(project, problems)] + ([] if session.get("introduced") else [introduction(session, project)])
+            text = [complaint(project, problems)] + ([] if session.get("introduced") == told_of(project) else [introduction(session, project)])
             say(json.dumps({"decision": "block", "reason": clean("\n\n".join(text))}))
-            update_session(data, introduced=True)
+            update_session(data, introduced=told_of(project))
             return
     update_session(data, state="idle")
 
@@ -907,7 +988,7 @@ class Pane:
         if not me:
             raise Trouble("Claude is gone")
         if background(claude):
-            raise Trouble("this session is in Claude Code's agent view (the left arrow key opens it), where a pane can show any session; mention your answers there")
+            raise Trouble(AGENT_VIEW)
         child, server = claude, None
         while not server:
             s = stat_of(child)
@@ -964,18 +1045,23 @@ class Pane:
         return self.action("dump-screen", "--ansi", "--pane-id", self.id)
 
     def prompt(self):
+        if parked(self.claude):
+            raise Trouble(AGENT_VIEW)
         return prompt(self.screen()) if self.in_front() else None
 
     def paste(self, text):
         self.action("paste", "--pane-id", self.id, text)
 
-    def enter(self, text):
-        """Presses Enter once [text], and nothing else, is at the prompt."""
+    def only(self, text):
+        """Waits until [text], and nothing else, is at the prompt."""
         for _ in range(20):
             if self.prompt() == squeezed(text):
-                return self.action("send-keys", "--pane-id", self.id, "Enter")
+                return
             time.sleep(0.15)
         raise Trouble("typed into the session, but something else is at the prompt too; Enter not pressed")
+
+    def enter(self):
+        self.action("send-keys", "--pane-id", self.id, "Enter")
 
     def tab(self):
         for pane in json.loads(self.action("list-panes", "--tab", "--json")):
@@ -1038,28 +1124,31 @@ def announce(project, pane, new):
     line = next((a["typed"]["line"] for a in new if a["typed"].get("line") and squeezed(a["typed"]["line"]) == at), None)
     if line:  # typed before, but not sent
         new = [a for a in new if a["typed"].get("line") == line]
-    elif at:
+    elif ours(at):  # about an answer that a newer one has replaced
+        new, line = [a for a in new if not a.get("kind")], at
+    if at and not (line and new):
         return "something is written at Claude's prompt"
-    else:
-        new = [a for a in new if a["typed"].get("tries", 0) < 3]
-        if not new:
-            raise Trouble("Claude was told three times and hasn't reacted; have a look at the session")
+    new = [a for a in new if a["typed"].get("tries", 0) < 3]
+    if not new:
+        raise Trouble("Claude was told three times and hasn't reacted; have a look at the session")
+
+    def note(**more):
+        for a in new:
+            a["typed"] = dict(a["typed"], line=line, **more)
+            save(project.path("typed", a["id"]), a["typed"])
+    if not line:
         if new[0].get("kind"):
             new = [a for a in new if a.get("kind") == new[0]["kind"]]
             line = PROMPTS[new[0]["kind"]][1]
         else:
             names = [a["question"] for a in new]
             line = LINE % (", ".join(names[:-1]) + (" and " if names[:-1] else "") + names[-1])
-        def note(**more):
-            for a in new:
-                a["typed"] = dict(a["typed"], line=line, **more)
-                save(project.path("typed", a["id"]), a["typed"])
         note(sent=None)  # first, to know it for ours whatever happens
         pane.paste(line)
-        note(tries=max(a["typed"].get("tries", 0) for a in new) + 1)
-    pane.enter(line)
-    for a in new:
-        save(project.path("typed", a["id"]), dict(a["typed"], sent=time.time()))
+    pane.only(line)
+    note(at=time.time())  # for the session that gets it, if it is another
+    pane.enter()
+    note(sent=time.time(), tries=max(a["typed"].get("tries", 0) for a in new) + 1)
 
 
 def on_wait(data):
@@ -1072,14 +1161,20 @@ def on_wait(data):
     me = "%d %s" % (os.getpid(), now())
     replace(mine, me)
     pause = float(os.environ.get("POCKET_DECISIONS_PAUSE") or 5)
-    before, still, sign, waiting = None, 0, 0, None
+    before, still, sign, waiting, began = None, 0, 0, None, time.time()
     while True:
         time.sleep(pause)
-        session = load(session_path(data["session_id"])) or {}
-        if not claude or read(mine) != me or session.get("pid") != claude or not alive(session):
-            return  # a later turn's took over, or Claude is gone
         project = None
+        # Nothing that passes, such as a home folder that is away for a
+        # moment, may end this: nobody would notice.
         try:
+            if not claude or not process_start(claude) or read(mine) not in (me, None):
+                return  # Claude is gone, or a later turn's took over
+            session = load(session_path(data["session_id"])) or {}
+            if session.get("pid") != claude or not alive(session):
+                if session.get("pid") == claude or time.time() - began > 2 * patience():
+                    return
+                continue  # the start hook may still be busy
             if time.time() - sign > patience():
                 sign = time.time()
                 os.utime(mine)
@@ -1111,9 +1206,12 @@ def on_wait(data):
             elif time.time() - waiting > patience():
                 project.register(trouble="waiting: " + reason)
         except Exception as e:  # it may work the next time
-            if project and project.info().get("trouble") != str(e):
-                project.register(trouble=str(e))
-                log("wait", e)
+            try:
+                if project and project.info().get("trouble") != str(e):
+                    project.register(trouble=str(e))
+                    log("wait", e)
+            except Exception:
+                pass
 
 
 def where(id, claude):
@@ -1154,13 +1252,24 @@ def shown(q):
     return {k: v for k, v in q.items() if k not in ("line", "end")}
 
 
+def watched(session):
+    """Whether what types into the session gave a sign of life lately."""
+    for ending in (".watcher", ".json"):  # none yet: it has just started
+        try:
+            return time.time() - os.stat(session_path(session["id"], ending)).st_mtime < 3 * max(patience(), 1)
+        except OSError:
+            pass
+    return False
+
+
 def summary(folder, project, sessions):
     info, exists = project.info(), os.path.lexists(project.file)
-    running = [s for s in sessions if alive(s) and s.get("state") != "moved"]
+    there = [s for s in sessions if alive(s)]
+    running = [s for s in there if s.get("state") != "moved"]
     result = {"key": project.key, "folder": folder, "file": project.file, "name": os.path.basename(folder), "status": "missing", "prompt": "start",
               "questions": [], "recent": [], "problems": [], "asks": [], "trouble": info.get("trouble"), "session": None}
     if sessions:
-        s = max(running or sessions, key=lambda s: (s["id"] == info.get("owner"), s.get("since", "")))
+        s = max(running or there or sessions, key=lambda s: (s["id"] == info.get("owner"), s.get("since", "")))
         place = load(session_path(s["id"], ".where"), {})
         result["session"] = {"host": s.get("host"), "dir": s.get("dir"), "zellij": place.get("zellij"), "tab": place.get("tab"),
                              "running": alive(s), "state": s.get("state"), "since": s.get("since")}
@@ -1174,11 +1283,15 @@ def summary(folder, project, sessions):
             a = standing.get(q["id"])
             q["answer"] = a and dict({k: a[k] for k in ("id", "reply", "note", "at", "stands")}, typed=bool(a["typed"].get("sent")), delivered=bool(a["delivered"]))
         result["questions"] = [shown(q) for q in questions]
-        result["status"], result["prompt"] = (("missing", "start") if not exists else ("older", "convert") if not head.get("format")
+        result["status"], result["prompt"] = (("problems", "mend") if project.gone else ("missing", "start") if not exists
+                                              else ("older", "convert") if not head.get("format")
                                               else ("problems", "mend") if problems else ("ok", None))
         result["asks"] = [{"id": a["id"], "kind": a["kind"], "at": a["at"], "typed": bool(a["typed"].get("sent"))} for a in project.asks()]
-        if not running and (result["asks"] or any(not a["delivered"] for a in standing.values())):
-            result["trouble"] = "no session is running here; the next one is told"
+        if result["asks"] or any(not a["delivered"] for a in standing.values()):
+            if not running:
+                result["trouble"] = AGENT_VIEW if there else "no session is running here; the next one is told"
+            elif not watched(s) and not result["trouble"]:
+                result["trouble"] = "nothing types into this session at the moment; that starts again after its next turn"
         recent = [dict({k: a[k] for k in ("id", "question", "title", "reply", "note")}, **a["closed"]) for a in everything if a["closed"]]
         result["recent"] = sorted(recent, key=lambda r: r["at"])[-20:]
     except (Trouble, OSError, ValueError, KeyError) as e:
@@ -1204,20 +1317,19 @@ def browse(request):
         return {"error": "not a valid folder"}
     path = os.path.realpath(path)
     known, live = chosen(), [os.path.realpath(s["dir"]) for s in everyone() if alive(s)]
-    folders = []
     with os.scandir(path) as entries:
-        for e in entries:
-            try:
-                if e.name.startswith(".") or not e.name.isprintable() or not e.is_dir():
-                    continue
-            except OSError:
-                continue
-            full = os.path.realpath(e.path)
-            folders.append({"name": e.name, "path": full, "chosen": full in known, "session": full in live,
-                            "questions": os.path.lexists(os.path.join(full, MAIN)), "project": any(os.path.exists(os.path.join(full, n)) for n in (".git", "CLAUDE.md", ".claude"))})
-    folders.sort(key=lambda f: f["name"].lower())
+        names = sorted((e.name for e in entries if not e.name.startswith(".") and e.name.isprintable() and (e.is_symlink() or e.is_dir(follow_symlinks=False))), key=str.lower)
+    # A look inside each may take long, as with the home folders of a cluster.
+    folders, inside = [], len(names) <= 200
+    for name in names[:1000]:
+        full = os.path.realpath(os.path.join(path, name)) if inside else os.path.join(path, name)
+        if inside and not os.path.isdir(full):
+            continue
+        folders.append({"name": name, "path": full, "chosen": full in known, "session": full in live,
+                        "questions": inside and os.path.lexists(os.path.join(full, MAIN)),
+                        "project": inside and any(os.path.exists(os.path.join(full, n)) for n in (".git", "CLAUDE.md", ".claude"))})
     return {"path": path, "parent": os.path.dirname(path) if path != "/" else None, "chosen": path in known,
-            "folders": folders[:1000], "more": max(0, len(folders) - 1000)}
+            "folders": folders, "more": max(0, len(names) - 1000)}
 
 
 def pick(request):
@@ -1244,6 +1356,15 @@ def ask(request):
     if not load(path):
         save(path, dict(a, received=time.time()))
     return {"result": "stored"}
+
+
+def cancel(request):
+    """Takes back a prompt that Claude hasn't received."""
+    project = Project.by_key(request.get("project"))
+    if not project or request.get("id") not in [a["id"] for a in project.asks()]:
+        return {"error": "it is not waiting any more"}
+    project.close(request["id"], "cancelled")
+    return {"result": "cancelled"}
 
 
 def answer(request):
@@ -1286,7 +1407,7 @@ def app():
     key can be limited to this command."""
     try:
         request = heard()
-        reply = {"list": overview, "answer": answer, "browse": browse, "add": pick, "remove": pick, "prompts": prompts, "ask": ask}[request["op"]](request)
+        reply = {"list": overview, "answer": answer, "browse": browse, "add": pick, "remove": pick, "prompts": prompts, "ask": ask, "cancel": cancel}[request["op"]](request)
     except (Trouble, OSError) as e:
         reply = {"error": str(e)}
     except (ValueError, KeyError, TypeError) as e:
