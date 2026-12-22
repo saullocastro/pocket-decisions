@@ -9,5 +9,5 @@ authors:
     given-names: "Saullo G. P."
 version: "0.1.0"
 date-released: "2026-12-22"
-license: MIT
+license: BSD-3-Clause
 repository-code: "https://github.com/saullocastro/pocket-decisions"

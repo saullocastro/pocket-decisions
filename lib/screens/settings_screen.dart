@@ -89,7 +89,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               context: context,
               applicationName: 'Pocket Decisions',
               applicationVersion: appVersion,
-              applicationLegalese: 'Free and open source (MIT). No ads, accounts or tracking.\ngithub.com/saullocastro/pocket-decisions',
+              applicationLegalese: 'Free and open source (BSD 3-Clause). No ads, accounts or tracking.\ngithub.com/saullocastro/pocket-decisions',
               children: const [
                 SizedBox(height: 12),
                 Text('Written by Claude (Anthropic). Conceptualisation and requirements by Saullo Castro.'),

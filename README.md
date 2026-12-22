@@ -65,4 +65,4 @@ A new `version:` in `pubspec.yaml` on `main` is the release, with `lib/version.d
 
 ## License
 
-MIT
+[BSD 3-Clause](LICENSE). Version 0.1.0 was released under the MIT License.
