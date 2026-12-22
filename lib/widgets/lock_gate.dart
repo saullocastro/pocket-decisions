@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:clock/clock.dart';
 import 'package:local_auth/local_auth.dart';
@@ -19,12 +20,78 @@ class LockGate extends StatefulWidget {
   @visibleForTesting
   static Future<bool> Function()? debugAsk;
 
+  /// Whether the app is shut now, for what lies outside of it: the back
+  /// button.
+  static bool shut = false;
+
+  /// Asks the phone whether this is the author.
+  static Future<({bool open, String? message})> ask() async {
+    try {
+      if (debugAsk != null) return (open: await debugAsk!(), message: null);
+      final open = await LocalAuthentication().authenticate(
+        localizedReason: 'Your answers go to Claude in your name',
+        persistAcrossBackgrounding: true,
+      );
+      return (open: open, message: null);
+    } on LocalAuthException catch (e) {
+      return switch (e.code) {
+        // A phone without a screen lock has nothing to ask for.
+        LocalAuthExceptionCode.noCredentialsSet => (open: true, message: null),
+        LocalAuthExceptionCode.userCanceled || LocalAuthExceptionCode.systemCanceled => (open: false, message: null),
+        _ => (open: !await phoneCanAsk(), message: e.description ?? 'The phone could not check that it is you (${e.code.name}).'),
+      };
+    } catch (e) {
+      return (open: false, message: 'The phone could not check that it is you: $e');
+    }
+  }
+
+  /// Whether the phone has a screen lock at all.
+  static Future<bool> phoneCanAsk() async {
+    if (debugAsk != null) return true;
+    try {
+      return await LocalAuthentication().isDeviceSupported();
+    } catch (_) {
+      return true;
+    }
+  }
+
   @override
   State<LockGate> createState() => _LockGateState();
 }
 
+/// Keeps the back button from what lies behind the lock. It has to be asked
+/// before the app's own navigator, so it goes around the whole app.
+class BackGuard extends StatefulWidget {
+  const BackGuard({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<BackGuard> createState() => _BackGuardState();
+}
+
+class _BackGuardState extends State<BackGuard> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Future<bool> didPopRoute() async => LockGate.shut;
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
 class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
-  bool _locked = true, _asking = false;
+  bool _locked = true, _asking = false, _covered = false, _on = true;
   String? _message;
   DateTime? _left;
 
@@ -43,6 +110,10 @@ class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // What is on the screen now is what the list of recent apps shows, and
+    // what coming back begins with. An iPhone makes that picture at once.
+    final covered = _on && state != AppLifecycleState.resumed && (state != AppLifecycleState.inactive || _covered || Platform.isIOS);
+    if (covered != _covered) setState(() => _covered = covered);
     if (state == AppLifecycleState.paused) {
       _left ??= clock.now();
     } else if (state == AppLifecycleState.resumed) {
@@ -67,29 +138,8 @@ class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
     String? message;
     var open = false;
     try {
-      if (!await _wanted()) {
-        open = true;
-      } else if (LockGate.debugAsk != null) {
-        open = await LockGate.debugAsk!();
-      } else {
-        open = await LocalAuthentication().authenticate(
-          localizedReason: 'Your answers go to Claude in your name',
-          persistAcrossBackgrounding: true,
-        );
-      }
-    } on LocalAuthException catch (e) {
-      switch (e.code) {
-        // A phone without a screen lock has nothing to ask for.
-        case LocalAuthExceptionCode.noCredentialsSet:
-          open = true;
-        case LocalAuthExceptionCode.userCanceled || LocalAuthExceptionCode.systemCanceled:
-          break;
-        default:
-          open = !await _phoneCanAsk();
-          message = e.description ?? 'The phone could not check that it is you (${e.code.name}).';
-      }
-    } catch (e) {
-      message = 'The phone could not check that it is you: $e';
+      _on = await _wanted();
+      (:open, :message) = _on ? await LockGate.ask() : (open: true, message: null);
     } finally {
       _asking = false;
     }
@@ -98,14 +148,6 @@ class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
       _locked = !open;
       _message = message;
     });
-  }
-
-  Future<bool> _phoneCanAsk() async {
-    try {
-      return await LocalAuthentication().isDeviceSupported();
-    } catch (_) {
-      return true;
-    }
   }
 
   Future<bool> _wanted() async {
@@ -119,10 +161,12 @@ class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    LockGate.shut = _locked;
     return Stack(
       children: [
         // Kept alive, so that coming back finds everything as it was.
         ExcludeSemantics(excluding: _locked, child: ExcludeFocus(excluding: _locked, child: widget.child)),
+        if (_covered && !_locked) Positioned.fill(child: ColoredBox(color: theme.colorScheme.surface)),
         if (_locked)
           Positioned.fill(
             child: Material(

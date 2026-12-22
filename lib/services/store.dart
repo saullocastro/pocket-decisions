@@ -9,7 +9,9 @@ import 'keys.dart';
 /// Everything is kept in the platform's secure storage: the iOS Keychain
 /// and, on Android, values encrypted with a key held in the Android Keystore.
 class Store {
-  static const _storage = FlutterSecureStorage();
+  // By default the plugin erases everything when it can't decrypt a value.
+  // Answers may be in there: better to say so, and to try again.
+  static const _storage = FlutterSecureStorage(aOptions: AndroidOptions(resetOnError: false));
 
   static Future<Object?> _json(String key) async {
     final raw = await _storage.read(key: key);
@@ -41,8 +43,12 @@ class Store {
       overview == null ? _storage.delete(key: 'overview_$machine') : _save('overview_$machine', overview);
 
   /// Notes being written, by question.
-  static Future<Map<String, String>> drafts() async => ((await _json('drafts_v1') as Map?) ?? {}).cast();
-  static Future<void> saveDrafts(Map<String, String> drafts) => _save('drafts_v1', drafts);
+  static Future<Map<String, Draft>> drafts() async => {
+        for (final e in (await _json('drafts_v1') as Map? ?? {}).entries)
+          e.key as String: Draft.fromJson((e.value as Map).cast()),
+      };
+  static Future<void> saveDrafts(Map<String, Draft> drafts) =>
+      _save('drafts_v1', {for (final e in drafts.entries) e.key: e.value.toJson()});
 
   static Future<String> knownHosts() async => await _storage.read(key: 'known_hosts_v1') ?? '';
   static Future<void> saveKnownHosts(String text) => _storage.write(key: 'known_hosts_v1', value: text);

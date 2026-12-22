@@ -2,6 +2,18 @@ import 'dart:math';
 
 import 'overview.dart';
 
+/// A reply being written: the words, and which reply they belong to.
+class Draft {
+  const Draft(this.reply, this.note);
+
+  final Reply? reply;
+  final String note;
+
+  Map<String, dynamic> toJson() => {'reply': reply?.name, 'note': note};
+  factory Draft.fromJson(Map<String, dynamic> j) =>
+      Draft(j['reply'] == null ? null : Reply.of(j['reply']), (j['note'] as String?) ?? '');
+}
+
 /// Where something the author sent stands on its way to the machine.
 enum PendingState {
   /// Saved on the phone, to be sent (again).

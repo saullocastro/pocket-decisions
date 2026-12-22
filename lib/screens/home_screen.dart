@@ -53,12 +53,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _start() {
+  void _start({bool afresh = false}) {
     if (!mounted) return;
     final decisions = DecisionsScope.read(context);
     _timer?.cancel();
     _timer = Timer.periodic(_every, (_) => decisions.syncAll());
-    unawaited(decisions.syncAll());
+    unawaited(afresh ? decisions.syncAfresh() : decisions.syncAll());
   }
 
   @override
@@ -66,7 +66,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final decisions = DecisionsScope.read(context);
     if (!decisions.loaded) return;
     if (state == AppLifecycleState.resumed) {
-      _start();
+      _start(afresh: true);
     } else if (state == AppLifecycleState.paused) {
       _timer?.cancel();
       unawaited(decisions.saveDrafts());
@@ -116,16 +116,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               : const SizedBox(height: 2),
         ),
         actions: [
-          IconButton(
-            tooltip: 'Machines',
-            icon: const Icon(Icons.dns_outlined),
-            onPressed: () => _open(const MachinesScreen()),
-          ),
-          IconButton(
-            tooltip: 'Settings',
-            icon: const Icon(Icons.settings_outlined),
-            onPressed: () => _open(const SettingsScreen()),
-          ),
+          if (decisions.loaded)
+            IconButton(tooltip: 'Machines', icon: const Icon(Icons.dns_outlined), onPressed: () => _open(const MachinesScreen())),
+          IconButton(tooltip: 'Settings', icon: const Icon(Icons.settings_outlined), onPressed: () => _open(const SettingsScreen())),
         ],
       ),
       floatingActionButton: decisions.machines.isEmpty || projects.isEmpty
@@ -143,55 +136,64 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               actions: [FilledButton(onPressed: _load, child: const Text('Try again'))],
             )
           : !decisions.loaded
-              ? const Center(child: CircularProgressIndicator())
-              : decisions.machines.isEmpty
-                  ? EmptyState(
-                      icon: Icons.inbox_outlined,
-                      title: 'Your Claude sessions\' questions, in one place',
-                      message: 'Add a computer where Claude Code runs. You reach it over SSH, as you do with a terminal.',
-                      actions: [
-                        FilledButton.icon(
-                          icon: const Icon(Icons.add),
-                          label: const Text('Add a machine'),
-                          onPressed: () => _open(const MachineEditScreen()),
-                        ),
-                      ],
-                    )
-                  : RefreshIndicator(
-                      onRefresh: decisions.syncAll,
-                      child: ListView(
-                        padding: const EdgeInsets.only(bottom: 96),
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        children: [
-                          if (projects.isNotEmpty)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-                              child: Text(
-                                waiting.isEmpty
-                                    ? 'Nothing waits for you.'
-                                    : '${count(waiting.length, 'question waits', 'questions wait')} for you'
-                                        '${blocking == 0 ? '.' : ', $blocking blocking.'}',
-                                style: Theme.of(context).textTheme.titleMedium,
-                              ),
-                            ),
-                          for (final m in decisions.machines) MachineNotice(m),
-                          for (final p in decisions.lost) _Lost(p),
-                          for (final e in projects) _ProjectCard(e, onTap: () => _open(ProjectScreen.of(e))),
-                          for (final m in decisions.machines)
-                            if (decisions.state(m.id).overview?.projects.isEmpty ?? false)
-                              Notice(
-                                icon: Icons.folder_open,
-                                text: 'No projects chosen on ${m.title} yet.',
-                                actions: [
-                                  TextButton(
-                                    onPressed: () => _open(BrowseScreen(machine: m)),
-                                    child: const Text('Choose folders'),
-                                  ),
-                                ],
-                              ),
-                        ],
+          ? const Center(child: CircularProgressIndicator())
+          : decisions.machines.isEmpty
+          ? EmptyState(
+              icon: Icons.inbox_outlined,
+              title: 'Your Claude sessions\' questions, in one place',
+              message: 'Add a computer where Claude Code runs. You reach it over SSH, as you do with a terminal.',
+              actions: [
+                FilledButton.icon(
+                  icon: const Icon(Icons.add),
+                  label: const Text('Add a machine'),
+                  onPressed: () => _open(const MachineEditScreen()),
+                ),
+              ],
+            )
+          : RefreshIndicator(
+              onRefresh: () => decisions.syncAfresh(const Duration(seconds: 5)),
+              child: ListView(
+                padding: const EdgeInsets.only(bottom: 96),
+                physics: const AlwaysScrollableScrollPhysics(),
+                children: [
+                  if (projects.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                      child: Text(
+                        waiting.isEmpty
+                            ? projects.any((e) => e.project.status == FileStatus.problems)
+                                  ? 'Nothing waits for you in the files that can be read.'
+                                  : 'Nothing waits for you.'
+                            : '${count(waiting.length, 'question waits', 'questions wait')} for you'
+                                  '${blocking == 0 ? '.' : ', $blocking blocking.'}',
+                        style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),
+                  for (final m in decisions.machines) MachineNotice(m),
+                  if (decisions.unsent().length case final n when n > 0)
+                    Notice(
+                      icon: Icons.outbox_outlined,
+                      text:
+                          '${count(n, 'thing', 'things')} you sent ${n == 1 ? 'is' : 'are'} still only on this phone. '
+                          'Keep the app open until ${n == 1 ? 'it is' : 'they are'} sent.',
+                    ),
+                  for (final p in decisions.lost) _Lost(p),
+                  for (final e in projects) _ProjectCard(e, onTap: () => _open(ProjectScreen.of(e))),
+                  for (final m in decisions.machines)
+                    if (decisions.state(m.id).overview?.projects.isEmpty ?? false)
+                      Notice(
+                        icon: Icons.folder_open,
+                        text: 'No projects chosen on ${m.title} yet.',
+                        actions: [
+                          TextButton(
+                            onPressed: () => _open(BrowseScreen(machine: m)),
+                            child: const Text('Choose folders'),
+                          ),
+                        ],
+                      ),
+                ],
+              ),
+            ),
     );
   }
 }
@@ -204,14 +206,12 @@ class _Lost extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Notice(
-        text: pending.kind != null
-            ? 'A prompt was not sent: its project is no longer in the list.'
-            : 'Your answer to ${pending.question} (${pending.title}) was not sent: its project is no longer in the '
-                'list. You answered: ${pending.reply.label}${pending.note.isEmpty ? '' : ', ${pending.note}'}',
-        actions: [
-          TextButton(onPressed: () => DecisionsScope.read(context).discard(pending), child: const Text('Dismiss')),
-        ],
-      );
+    text: pending.kind != null
+        ? 'A prompt was not sent: its project is no longer in the list.'
+        : 'Your answer to ${pending.question} (${pending.title}) was not sent: its project is no longer in the '
+              'list. You answered: ${pending.reply.label}${pending.note.isEmpty ? '' : ', ${pending.note}'}',
+    actions: [TextButton(onPressed: () => DecisionsScope.read(context).discard(pending), child: const Text('Dismiss'))],
+  );
 }
 
 class _ProjectCard extends StatelessWidget {
@@ -247,11 +247,7 @@ class _ProjectCard extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
-                  IconButton(
-                    tooltip: 'Where it runs',
-                    icon: const Icon(Icons.info_outline),
-                    onPressed: () => showPlace(context, entry),
-                  ),
+                  IconButton(tooltip: 'Where it runs', icon: const Icon(Icons.info_outline), onPressed: () => showPlace(context, entry)),
                 ],
               ),
               Padding(
@@ -259,10 +255,7 @@ class _ProjectCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (p.now != null) ...[
-                      Text(p.now!, maxLines: 2, overflow: TextOverflow.ellipsis),
-                      const SizedBox(height: 8),
-                    ],
+                    if (p.now != null) ...[Text(p.now!, maxLines: 2, overflow: TextOverflow.ellipsis), const SizedBox(height: 8)],
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
@@ -270,9 +263,11 @@ class _ProjectCard extends StatelessWidget {
                         for (final n in Needed.values)
                           if (waiting.where((q) => q.needed == n).length case final c when c > 0)
                             Tag.needed(context, n, text: '$c ${n.label.toLowerCase()}'),
-                        if (waiting.isEmpty && p.status == FileStatus.ok) const Tag('Nothing waits', icon: Icons.check),
-                        if (p.status != FileStatus.ok)
-                          Tag(p.status.label, icon: Icons.description_outlined),
+                        if (decisions.unsent(entry).isNotEmpty)
+                          const Tag('Not sent yet', icon: Icons.outbox_outlined)
+                        else if (waiting.isEmpty && p.status == FileStatus.ok)
+                          const Tag('Nothing waits', icon: Icons.check),
+                        if (p.status != FileStatus.ok) Tag(p.status.label, icon: Icons.description_outlined),
                         if (p.trouble != null) const Tag('Something waits there', icon: Icons.hourglass_empty),
                       ],
                     ),

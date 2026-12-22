@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pocket_decisions/models/machine.dart';
+import 'package:pocket_decisions/models/overview.dart';
 import 'package:pocket_decisions/services/link.dart';
 import 'package:pocket_decisions/services/store.dart';
 import 'package:pocket_decisions/version.dart';
@@ -74,9 +76,19 @@ void main() {
     await openQuestion(t, title);
     await tap(t, find.text('A'));
     expect(note(t), startsWith('Option A: Keep 200 Hz and buy'));
-    await t.enterText(find.byType(TextField), '${note(t)}\nbut only for 2025');
+    // On a line of its own, or right behind it.
+    for (final own in ['but only for 2025', 'Option Z: none']) {
+      await t.enterText(find.byType(TextField), '${note(t).trim()}${own.startsWith('O') ? '\n' : ' '}$own');
+      await tap(t, find.text('B'));
+      expect(note(t), 'Option B: Keep 50 Hz. Fits, and covers every analysis so far. Cannot be undone.\n$own');
+      await tap(t, find.text('B'));
+      expect(note(t), endsWith('undone.\n$own'));
+      await t.enterText(find.byType(TextField), '');
+      await tap(t, find.text('A'));
+    }
+    await t.enterText(find.byType(TextField), 'x' * 5990);
     await tap(t, find.text('B'));
-    expect(note(t), 'Option B: Keep 50 Hz. Fits, and covers every analysis so far. Cannot be undone.\nbut only for 2025');
+    expect(send(t).onPressed, isNull, reason: 'too long for the helper');
     await end(t, d);
   });
 
@@ -126,6 +138,54 @@ void main() {
     await end(t, d);
   });
 
+  testWidgets('a draft stays with its reply', (t) async {
+    for (final (label, name) in [('Explain more', 'explain'), ('Agree', 'agree')]) {
+      fake.asked.clear();
+      final d = await start(t, fake);
+      await openQuestion(t, title);
+      // Also when the reply is chosen after the words.
+      await tap(t, find.text('My answer'));
+      await t.enterText(find.byType(TextField), 'Which analysis?');
+      await tap(t, find.text(label));
+      await t.pageBack();
+      await t.pumpAndSettle();
+      await tap(t, find.text(title));
+      expect(note(t), 'Which analysis?');
+      await tap(t, find.text('Send'));
+      expect(sent('answer').single, allOf(containsPair('reply', name), containsPair('note', 'Which analysis?')));
+      await end(t, d);
+    }
+  });
+
+  testWidgets('a changed answer is not lost by looking away', (t) async {
+    fake.projects = [
+      project('bridge', 'Bridge monitoring', questions: [
+        archive()..['answer'] = {'id': 'a', 'reply': 'custom', 'note': 'OLD', 'at': '', 'stands': 'current', 'typed': true, 'delivered': false},
+      ]),
+    ];
+    final d = await start(t, fake);
+    Future<void> again() async {
+      await t.pageBack();
+      await t.pumpAndSettle();
+      await tap(t, find.text(title));
+    }
+
+    await openQuestion(t, title);
+    await tap(t, find.text('Change'));
+    expect(note(t), 'OLD');
+    await again();
+    expect(find.text('Change'), findsOneWidget, reason: 'nothing was written');
+    await tap(t, find.text('Change'));
+    await t.enterText(find.byType(TextField), 'A long new answer');
+    await again();
+    expect(note(t), 'A long new answer');
+    await tap(t, find.text('Keep it as it was'));
+    expect(find.text('OLD'), findsOneWidget);
+    await again();
+    expect(find.text('OLD'), findsOneWidget);
+    await end(t, d);
+  });
+
   testWidgets('without a connection the last questions stay, and an answer waits', (t) async {
     final d = await start(t, fake);
     fake.error = LinkError('Could not reach Lab server.');
@@ -134,12 +194,20 @@ void main() {
     await tap(t, find.text('Send'));
     await t.pageBack();
     await t.pumpAndSettle();
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.textContaining('1 thing you sent is still only on this phone'), findsOneWidget);
+    expect(find.text('Not sent yet'), findsOneWidget);
+    await tap(t, find.text('Bridge monitoring'));
     expect(find.textContaining('Saved on the phone, to be sent'), findsOneWidget);
     expect(find.textContaining('Could not reach Lab server.'), findsOneWidget);
     fake.error = null;
     await tap(t, find.text('Try again'));
     expect(sent('answer').toList(), hasLength(2));
     expect(sent('answer').map((a) => a['id']).toSet(), hasLength(1));
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.textContaining('only on this phone'), findsNothing);
     await end(t, d);
   });
 
@@ -154,6 +222,83 @@ void main() {
     expect(note(t), 'Why?');
     expect(sent('answer'), isEmpty);
     expect(d.outbox, isEmpty);
+    await end(t, d);
+  });
+
+  testWidgets('of two answers at once, only the one that failed is taken back', (t) async {
+    final d = await start(t, fake), e = d.projects.single;
+    fake.error = LinkError('away');
+    final full = _Full(FlutterSecureStoragePlatform.instance, once: true);
+    FlutterSecureStoragePlatform.instance = full;
+    final first = d.answer(e, e.project.questions[0], Reply.agree, ''), second = d.answer(e, e.project.questions[1], Reply.agree, '');
+    await expectLater(first, throwsA(anything));
+    await second;
+    await t.pump();
+    expect(d.outbox.map((p) => p.question), ['Q13']);
+    expect((await Store.outbox()).map((p) => p.question), ['Q13']);
+    await end(t, d);
+  });
+
+  testWidgets('what could not be read is not overwritten', (t) async {
+    final machines = jsonEncode([lab.toJson()]);
+    final d = await start(t, fake, saved: {'outbox_v1': 'broken'});
+    expect(find.text('Could not read what is saved on this phone'), findsOneWidget);
+    expect(find.byTooltip('Machines'), findsNothing);
+    await expectLater(d.saveMachine(Machine(id: 'm2', hostname: 'b', username: 'u')), throwsStateError);
+    await expectLater(d.removeMachine(lab), throwsStateError);
+    await d.saveDrafts();
+    expect(jsonEncode([for (final m in await Store.machines()) m.toJson()]), machines);
+    await expectLater(Store.outbox(), throwsFormatException);
+    await end(t, d);
+  });
+
+  testWidgets('a file with a mistake does not make questions look closed', (t) async {
+    final d = await start(t, fake);
+    fake.reply = (r) => r['op'] == 'answer' ? {'version': 1, 'error': 'Mend the file first.'} : null;
+    await openQuestion(t, title);
+    await tap(t, find.text('My answer'));
+    await t.enterText(find.byType(TextField), 'Ask the lab');
+    await t.pump();
+    await tap(t, find.text('Send'));
+    await tap(t, find.text('My answer'));
+    fake.projects = [project('bridge', 'Bridge monitoring', more: {'status': 'problems', 'prompt': 'mend', 'problems': ['a code block is not closed']})];
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.text('Q13 can\'t be read at the moment'), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.textContaining('was closed before'), findsNothing);
+    expect(find.textContaining('Your answer to Q12'), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.text('Nothing waits for you in the files that can be read.'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('Send stays in sight above the keyboard', (t) async {
+    for (final (size, keyboard) in [(const Size(375, 667), 260.0), (const Size(667, 375), 200.0)]) {
+      final d = await start(t, fake, size: size);
+      await openQuestion(t, title);
+      await tap(t, find.text('My answer'));
+      t.view.viewInsets = FakeViewPadding(bottom: keyboard * 2);
+      await t.pumpAndSettle();
+      await t.enterText(find.byType(TextField), 'One\ntwo\nthree\nfour\nfive\nsix');
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      expect(find.text('Send').hitTestable(), findsOneWidget, reason: '$size');
+      expect(t.getBottomLeft(find.text('Send')).dy, lessThan(size.height - keyboard));
+      t.view.resetViewInsets();
+      await end(t, d);
+    }
+  });
+
+  testWidgets('prompts that make no sense', (t) async {
+    fake.reply = (r) => r['op'] == 'prompts' ? {'version': 1, 'prompts': [1, 2]} : null;
+    fake.projects = [project('paper', 'Paper', more: {'status': 'older', 'prompt': 'convert'})];
+    final d = await start(t, fake);
+    await tap(t, find.text('Paper'));
+    await tap(t, find.text('Ask Claude to convert it'));
+    expect(find.textContaining('gave no proper answer'), findsOneWidget);
     await end(t, d);
   });
 
@@ -238,6 +383,46 @@ void main() {
       await end(t, d);
     });
 
+    testWidgets('covers what is on the screen, and stops the back button', (t) async {
+      final d = await start(t, fake);
+      await openQuestion(t, title);
+      go(t, leave);
+      go(t, [AppLifecycleState.hidden]);
+      await t.pump(const Duration(milliseconds: 1));
+      go(t, [AppLifecycleState.inactive]);
+      await t.pump();
+      expect(find.text(title).hitTestable(), findsNothing);
+      go(t, [AppLifecycleState.resumed]);
+      await t.pumpAndSettle();
+      expect(find.text('Agree').hitTestable(), findsOneWidget);
+      LockGate.debugAsk = () async => false;
+      go(t, leave);
+      await t.pump(const Duration(seconds: 90));
+      go(t, back);
+      await t.pumpAndSettle();
+      expect(await t.binding.handlePopRoute(), isTrue);
+      await t.pumpAndSettle();
+      LockGate.debugAsk = () async => true;
+      await tap(t, find.text('Unlock'));
+      expect(find.text('Agree').hitTestable(), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(find.text('Agree'), findsNothing);
+      await end(t, d);
+    });
+
+    testWidgets('only the author turns it off', (t) async {
+      final d = await start(t, fake);
+      await tap(t, find.byTooltip('Settings'));
+      LockGate.debugAsk = () async => false;
+      await tap(t, find.byType(Switch));
+      expect(await Store.lock(), isTrue);
+      LockGate.debugAsk = () async => true;
+      await tap(t, find.byType(Switch));
+      expect(await Store.lock(), isFalse);
+      await end(t, d);
+    });
+
     testWidgets('can be turned off', (t) async {
       LockGate.debugAsk = () async => false;
       final d = await start(t, fake, saved: {'lock': 'off'});
@@ -309,11 +494,18 @@ void main() {
 
 /// A phone without room for more.
 class _Full extends FlutterSecureStoragePlatform {
-  _Full(this.inner);
+  _Full(this.inner, {this.once = false});
+  final bool once;
+  bool _refused = false;
   final FlutterSecureStoragePlatform inner;
   @override
   Future<void> write({required String key, required String value, required Map<String, String> options}) =>
-      throw PlatformException(code: 'full');
+      once && _refused ? inner.write(key: key, value: value, options: options) : _refuse();
+  Future<void> _refuse() {
+    _refused = true;
+    return Future.error(PlatformException(code: 'full'));
+  }
+
   @override
   Future<String?> read({required String key, required Map<String, String> options}) => inner.read(key: key, options: options);
   @override

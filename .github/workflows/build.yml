@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-${{ github.ref }}
@@ -107,10 +107,10 @@ jobs:
       # tested on every run.
       - name: Build APK
         env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          POCKET_DECISIONS_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          POCKET_DECISIONS_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          POCKET_DECISIONS_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          KEYSTORE_BASE64: ${{ needs.version.outputs.release == 'true' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          POCKET_DECISIONS_KEYSTORE_PASSWORD: ${{ needs.version.outputs.release == 'true' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+          POCKET_DECISIONS_KEY_ALIAS: ${{ needs.version.outputs.release == 'true' && secrets.ANDROID_KEY_ALIAS || '' }}
+          POCKET_DECISIONS_KEY_PASSWORD: ${{ needs.version.outputs.release == 'true' && secrets.ANDROID_KEY_PASSWORD || '' }}
           RELEASE: ${{ needs.version.outputs.release }}
         run: |
           export POCKET_DECISIONS_KEYSTORE="$RUNNER_TEMP/release.jks"
@@ -125,7 +125,7 @@ jobs:
             echo "::notice::Not a release: the APK is signed with a throwaway key."
             export POCKET_DECISIONS_KEYSTORE_PASSWORD=throwaway POCKET_DECISIONS_KEY_PASSWORD=throwaway POCKET_DECISIONS_KEY_ALIAS=throwaway
             keytool -genkeypair -keystore "$POCKET_DECISIONS_KEYSTORE" -storetype PKCS12 -alias throwaway \
-              -storepass throwaway -keypass throwaway -keyalg RSA -keysize 2048 -validity 1 -dname "CN=throwaway"
+              -storepass throwaway -keypass throwaway -keyalg RSA -keysize 2048 -validity 3650 -dname "CN=throwaway"
             stable=false
           fi
           flutter build apk --release
@@ -178,6 +178,8 @@ jobs:
     needs: [version, android, ios]
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     env:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}

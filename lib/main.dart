@@ -30,16 +30,18 @@ class PocketDecisionsApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return DecisionsScope(
       notifier: decisions,
-      child: ValueListenableBuilder(
-        valueListenable: appearance,
-        builder: (_, mode, _) => MaterialApp(
-          title: 'Pocket Decisions',
-          debugShowCheckedModeBanner: false,
-          theme: appTheme(Brightness.light),
-          darkTheme: appTheme(Brightness.dark),
-          themeMode: mode,
-          builder: (_, child) => LockGate(child: child!),
-          home: const HomeScreen(),
+      child: BackGuard(
+        child: ValueListenableBuilder(
+          valueListenable: appearance,
+          builder: (_, mode, _) => MaterialApp(
+            title: 'Pocket Decisions',
+            debugShowCheckedModeBanner: false,
+            theme: appTheme(Brightness.light),
+            darkTheme: appTheme(Brightness.dark),
+            themeMode: mode,
+            builder: (_, child) => LockGate(child: child!),
+            home: const HomeScreen(),
+          ),
         ),
       ),
     );

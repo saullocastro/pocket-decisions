@@ -61,6 +61,17 @@ def main() -> None:
     text = activity.read_text(encoding="utf-8").replace("FlutterActivity", "FlutterFragmentActivity")
     if text.count("FlutterFragmentActivity") != 2:
         sys.exit(f"Unexpected {activity.relative_to(ROOT)}: update setup_platforms.py")
+    # The list of recent apps would show questions with the app locked.
+    if "setRecentsScreenshotEnabled" not in text:
+        text = re.sub(r"class MainActivity *: *FlutterFragmentActivity\(\)\s*(\{\s*\})?\s*$", '''class MainActivity : FlutterFragmentActivity() {
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)
+    }
+}
+''', text)
+        if "setRecentsScreenshotEnabled" not in text:
+            sys.exit(f"Unexpected {activity.relative_to(ROOT)}: update setup_platforms.py")
     activity.write_text(text, encoding="utf-8")
     for styles in ROOT.glob("android/app/src/main/res/values*/styles.xml"):
         text, n = re.subn(r'(<style name="LaunchTheme" parent=")[^"]*"', r'\1Theme.AppCompat.DayNight.NoActionBar"',

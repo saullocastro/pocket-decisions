@@ -49,6 +49,8 @@ class _PromptsScreenState extends State<PromptsScreen> {
       }
     } on LinkError catch (e) {
       if (mounted) setState(() => _error = e);
+    } catch (_) {
+      if (mounted) setState(() => _error = LinkError('${widget.entry.machine.title} gave no proper answer.'));
     } finally {
       link.close();
     }

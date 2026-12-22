@@ -40,7 +40,7 @@ class FakeMachine implements Link {
   List<Map<String, dynamic>> projects = [];
   final List<Map<String, dynamic>> asked = [];
   LinkError? error;
-  Map<String, dynamic> Function(Map<String, dynamic>)? reply;
+  Map<String, dynamic>? Function(Map<String, dynamic>)? reply;
 
   @override
   Future<Map<String, dynamic>> request(Map<String, dynamic> request) async {

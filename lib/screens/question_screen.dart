@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -38,8 +40,11 @@ class _QuestionScreenState extends State<QuestionScreen> {
     final decisions = DecisionsScope.read(context);
     final e = decisions.find(widget.machine, widget.project);
     if (e == null) return;
-    _note.text = decisions.draft(e, widget.question);
-    if (_note.text.isNotEmpty) _reply = Reply.custom;
+    if (decisions.draft(e, widget.question) case final d?) {
+      _reply = d.reply;
+      _note.text = d.note;
+      _again = true;
+    }
     // An answer the rewording overtook: to start from.
     final p = decisions.pending(e, widget.question);
     if (_note.text.isEmpty && p?.state == PendingState.changed) {
@@ -59,18 +64,51 @@ class _QuestionScreenState extends State<QuestionScreen> {
   void _draft() {
     final decisions = DecisionsScope.read(context);
     final e = decisions.find(widget.machine, widget.project);
-    if (e != null && !_sending) decisions.setDraft(e, widget.question, _note.text);
+    if (e == null || _sending) return;
+    // The answer that was given, untouched, is no draft.
+    final given = _standingAnswer(decisions, e);
+    final same = _again && given?.reply == _reply && given?.note == _note.text;
+    decisions.setDraft(e, widget.question, _reply, same ? '' : _note.text);
   }
 
-  void _pick(String letter, String text) {
-    final line = 'Option $letter: $text';
+  Draft? _standingAnswer(Decisions decisions, Entry e) {
+    final p = decisions.pending(e, widget.question);
+    if (p != null) return Draft(p.reply, p.note);
+    final a = e.project.questions.where((q) => q.id == widget.question).firstOrNull?.answer;
+    return a == null ? null : Draft(a.reply, a.note);
+  }
+
+  void _choose(Reply? reply) {
+    setState(() => _reply = reply);
+    _draft();
+  }
+
+  String _picked = '';
+
+  static String _line(MapEntry<String, String> o) => 'Option ${o.key}: ${o.value.replaceAll('\n', ' ')}';
+
+  void _pick(MapEntry<String, String> option, Question q) {
+    // Another option takes the place of the one tapped before, and of
+    // nothing else: also words written right behind it stay.
+    final before = [
+      _picked,
+      ...q.options.entries.map(_line),
+    ].where((l) => l.isNotEmpty && _note.text.startsWith(l)).fold('', (a, b) => b.length > a.length ? b : a);
+    final own = _note.text.substring(before.length).trim();
+    _picked = _line(option);
+    setState(() => _reply = Reply.custom);
+    _note.value = TextEditingValue(
+      text: '$_picked\n$own',
+      selection: TextSelection.collapsed(offset: _picked.length + 1 + own.length),
+    );
+  }
+
+  /// Back to the answer as it stands.
+  void _leave(Entry e) {
     setState(() {
-      _reply = Reply.custom;
-      // Another option takes the place of the one tapped before; words of
-      // the author's own stay.
-      final own = _note.text.split('\n').where((l) => !RegExp(r'^Option [A-Z]: ').hasMatch(l)).join('\n').trim();
-      _note.text = own.isEmpty ? line : '$line\n$own';
-      _note.selection = TextSelection.collapsed(offset: _note.text.length);
+      _reply = null;
+      _note.clear();
+      _again = false;
     });
   }
 
@@ -90,7 +128,7 @@ class _QuestionScreenState extends State<QuestionScreen> {
     if (!mounted) return;
     final now = decisions.find(widget.machine, widget.project);
     final next = now == null ? null : decisions.waiting(now).where((o) => o.id != q.id && o.stuck == null).firstOrNull;
-    snack(context, 'Answered ${q.id}: ${reply.label}');
+    snack(context, 'Saved ${q.id}: ${reply.label}');
     if (next == null) {
       Navigator.pop(context);
     } else {
@@ -113,7 +151,13 @@ class _QuestionScreenState extends State<QuestionScreen> {
         appBar: AppBar(title: Text(widget.question)),
         body: EmptyState(
           icon: Icons.task_alt,
-          title: '${widget.question} is no longer open',
+          title: e == null
+              ? 'This project is no longer in the list'
+              : decisions.closed(e, widget.question)
+              ? '${widget.question} is no longer open'
+              : e.project.status == FileStatus.problems
+              ? '${widget.question} can\'t be read at the moment'
+              : '${widget.question} is no longer in the questions file',
           message: _note.text.isEmpty ? null : 'What you were writing:\n\n${_note.text}',
           actions: [
             if (_note.text.isNotEmpty)
@@ -136,77 +180,77 @@ class _QuestionScreenState extends State<QuestionScreen> {
     return Scaffold(
       appBar: AppBar(title: Text('${q.id} · ${e.project.name}')),
       // The height that the keyboard leaves.
-      body: LayoutBuilder(builder: (context, room) => Column(
-        children: [
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.only(bottom: 24),
-              children: [
-                if (reworded)
-                  Notice(
-                    icon: Icons.edit_note,
-                    text: 'Claude has just reworded this question.',
-                    actions: [
-                      TextButton(onPressed: () => setState(() => _shown = latest), child: const Text('Show the new wording')),
-                    ],
-                  )
-                else if (standing == Standing.changed)
-                  Notice(icon: Icons.edit_note, text: 'Reworded since your answer${_before(decisions, e, latest)}'),
-                if (latest.stuck != null)
-                  Notice(icon: Icons.build_outlined, text: 'It can\'t be answered yet: ${latest.stuck}. Claude is asked to mend that.'),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: SelectionArea(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(q.title, style: theme.textTheme.titleLarge),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          children: [
-                            Tag.needed(context, q.needed),
-                            if (q.follows != null) Tag('Follows ${q.follows}'),
-                          ],
-                        ),
-                        if (q.meanwhile != null)
-                          Padding(padding: const EdgeInsets.only(top: 8), child: Text('Meanwhile: ${q.meanwhile}', style: quiet)),
-                        const SizedBox(height: 16),
-                        Prose(q.text),
-                      ],
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-                for (final o in q.options.entries)
-                  _Option(
-                    letter: o.key,
-                    text: o.value,
-                    recommended: q.recommended.contains(o.key),
-                    onTap: answering ? () => _pick(o.key, o.value.replaceAll('\n', ' ')) : null,
-                  ),
-                if (q.recommendation.isNotEmpty)
+      body: LayoutBuilder(
+        builder: (context, room) => Column(
+          children: [
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.only(bottom: 24),
+                keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                children: [
+                  if (reworded)
+                    Notice(
+                      icon: Icons.edit_note,
+                      text: 'Claude has just reworded this question.',
+                      actions: [TextButton(onPressed: () => setState(() => _shown = latest), child: const Text('Show the new wording'))],
+                    )
+                  else if (standing == Standing.changed)
+                    Notice(icon: Icons.edit_note, text: 'Reworded since your answer${_before(decisions, e, latest)}'),
+                  if (latest.stuck != null)
+                    Notice(icon: Icons.build_outlined, text: 'It can\'t be answered yet: ${latest.stuck}. Claude is asked to mend that.'),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('Recommendation', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
-                        const SizedBox(height: 4),
-                        Prose(q.recommendation),
-                      ],
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: SelectionArea(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(q.title, style: theme.textTheme.titleLarge),
+                          const SizedBox(height: 8),
+                          Wrap(spacing: 8, children: [Tag.needed(context, q.needed), if (q.follows != null) Tag('Follows ${q.follows}')]),
+                          if (q.meanwhile != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 8),
+                              child: Text('Meanwhile: ${q.meanwhile}', style: quiet),
+                            ),
+                          const SizedBox(height: 16),
+                          Prose(q.text),
+                        ],
+                      ),
                     ),
                   ),
-              ],
+                  const SizedBox(height: 12),
+                  for (final o in q.options.entries)
+                    _Option(
+                      letter: o.key,
+                      text: o.value,
+                      recommended: q.recommended.contains(o.key),
+                      onTap: answering ? () => _pick(o, q) : null,
+                    ),
+                  if (q.recommendation.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('Recommendation', style: theme.textTheme.titleSmall?.copyWith(color: theme.colorScheme.primary)),
+                          const SizedBox(height: 4),
+                          Prose(q.recommendation),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
             ),
-          ),
-          const Divider(height: 1),
-          SafeArea(
-            top: false,
-            child: answering ? _form(e, q, latest, room.maxHeight * 0.65) : _given(decisions, e, latest, room.maxHeight * 0.4),
-          ),
-        ],
-      )),
+            const Divider(height: 1),
+            SafeArea(
+              top: false,
+              child: answering
+                  ? _form(e, q, latest, max(room.maxHeight * 0.65, min(room.maxHeight - 1, 200)), standing)
+                  : _given(decisions, e, latest, room.maxHeight * 0.4),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -233,11 +277,13 @@ class _QuestionScreenState extends State<QuestionScreen> {
               children: [
                 Expanded(child: Text(progress(decisions, e, q), style: Theme.of(context).textTheme.bodySmall)),
                 TextButton(
-                  onPressed: () => setState(() {
-                    _again = true;
-                    _reply = reply;
+                  onPressed: () {
+                    setState(() {
+                      _again = true;
+                      _reply = reply;
+                    });
                     _note.text = note;
-                  }),
+                  },
                   child: const Text('Change'),
                 ),
               ],
@@ -248,66 +294,93 @@ class _QuestionScreenState extends State<QuestionScreen> {
     );
   }
 
-  Widget _form(Entry e, Question q, Question latest, double most) {
+  Widget _form(Entry e, Question q, Question latest, double most, Standing standing) {
     final canAgree = q.recommendation.isNotEmpty;
     final reply = _reply;
     final reworded = q.wording != latest.wording;
     return ConstrainedBox(
       constraints: BoxConstraints(maxHeight: most),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<Reply>(
-                emptySelectionAllowed: true,
-                showSelectedIcon: false,
-                segments: [
-                  ButtonSegment(value: Reply.agree, label: Text(Reply.agree.label), enabled: canAgree),
-                  ButtonSegment(value: Reply.explain, label: Text(Reply.explain.label)),
-                  ButtonSegment(value: Reply.custom, label: Text(Reply.custom.label)),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Flexible(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (standing.index > Standing.changed.index)
+                    Row(
+                      children: [
+                        Expanded(child: Text('Changing your answer', style: Theme.of(context).textTheme.titleSmall)),
+                        TextButton(onPressed: () => _leave(e), child: const Text('Keep it as it was')),
+                      ],
+                    ),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<Reply>(
+                      // Below each other when the words don't fit side by side.
+                      direction: MediaQuery.textScalerOf(context).scale(330) > MediaQuery.sizeOf(context).width
+                          ? Axis.vertical
+                          : Axis.horizontal,
+                      emptySelectionAllowed: true,
+                      showSelectedIcon: false,
+                      segments: [
+                        ButtonSegment(value: Reply.agree, label: Text(Reply.agree.label), enabled: canAgree),
+                        ButtonSegment(value: Reply.explain, label: Text(Reply.explain.label)),
+                        ButtonSegment(value: Reply.custom, label: Text(Reply.custom.label)),
+                      ],
+                      selected: {?reply},
+                      onSelectionChanged: (s) {
+                        _choose(s.firstOrNull);
+                        if (_reply == Reply.custom) _focus.requestFocus();
+                      },
+                    ),
+                  ),
+                  if (reply != null) ...[
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _note,
+                      focusNode: _focus,
+                      minLines: 1,
+                      maxLines: 6,
+                      maxLength: _limit,
+                      buildCounter: (_, {required currentLength, required isFocused, maxLength}) =>
+                          currentLength > _limit - 500 ? Text('$currentLength / $_limit') : null,
+                      textCapitalization: TextCapitalization.sentences,
+                      keyboardType: TextInputType.multiline,
+                      decoration: InputDecoration(
+                        isDense: true,
+                        border: const OutlineInputBorder(),
+                        hintText: switch (reply) {
+                          Reply.agree => 'Add a note (optional)',
+                          Reply.explain => 'What isn\'t clear? (optional)',
+                          Reply.custom => 'Your answer',
+                        },
+                      ),
+                    ),
+                  ],
                 ],
-                selected: {?reply},
-                onSelectionChanged: (s) {
-                  setState(() => _reply = s.firstOrNull);
-                  if (_reply == Reply.custom) _focus.requestFocus();
-                },
               ),
             ),
-            if (reply != null) ...[
-              const SizedBox(height: 10),
-              TextField(
-                controller: _note,
-                focusNode: _focus,
-                minLines: 1,
-                maxLines: 6,
-                maxLength: _limit,
-                buildCounter: (_, {required currentLength, required isFocused, maxLength}) =>
-                    currentLength > _limit - 500 ? Text('$currentLength / $_limit') : null,
-                textCapitalization: TextCapitalization.sentences,
-                keyboardType: TextInputType.multiline,
-                decoration: InputDecoration(
-                  isDense: true,
-                  border: const OutlineInputBorder(),
-                  hintText: switch (reply) {
-                    Reply.agree => 'Add a note (optional)',
-                    Reply.explain => 'What isn\'t clear? (optional)',
-                    Reply.custom => 'Your answer',
-                  },
-                ),
-              ),
-              const SizedBox(height: 10),
-              SizedBox(
+          ),
+          // Always in sight, whatever the keyboard leaves.
+          if (reply == null)
+            const SizedBox(height: 10)
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+              child: SizedBox(
                 width: double.infinity,
                 child: ListenableBuilder(
                   listenable: _note,
                   builder: (_, _) {
-                    final ready = !_sending &&
+                    final ready =
+                        !_sending &&
                         !reworded &&
                         latest.stuck == null &&
                         (reply != Reply.agree || canAgree) &&
+                        _note.text.trim().length <= _limit &&
                         (reply != Reply.custom || _note.text.trim().isNotEmpty);
                     return FilledButton.icon(
                       onPressed: ready ? () => _send(e, latest) : null,
@@ -317,9 +390,8 @@ class _QuestionScreenState extends State<QuestionScreen> {
                   },
                 ),
               ),
-            ],
-          ],
-        ),
+            ),
+        ],
       ),
     );
   }

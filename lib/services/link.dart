@@ -16,6 +16,11 @@ class LinkError implements Exception {
   String toString() => message;
 }
 
+/// It was closed on this side.
+class Stopped extends LinkError {
+  Stopped() : super('Stopped.');
+}
+
 /// The machine doesn't accept this phone's key (yet).
 class KeyRefused extends LinkError {
   KeyRefused(Machine m) : super('${m.title} doesn\'t accept this phone\'s key yet.');
@@ -65,8 +70,13 @@ class SshLink implements Link {
   static const command = '~/.pocket-decisions/bin/pocket-decisions app';
   static const _most = 20 * 1024 * 1024;
 
+  /// A connection that went dead says nothing: it is given up after this
+  /// long without a word.
+  static const _silence = Duration(seconds: 20);
+
   SSHClient? _client;
   bool _closed = false;
+  final _stop = Completer<Never>()..future.ignore();
 
   Future<SSHClient> _connect() async {
     final client = _client;
@@ -77,6 +87,10 @@ class SshLink implements Link {
       final identities = SSHKeyPair.fromPem(await Store.key());
       final known = SSHKnownHosts.parse(await Store.knownHosts());
       final socket = await SSHSocket.connect(machine.hostname, machine.port, timeout: const Duration(seconds: 15));
+      if (_closed) {
+        socket.destroy();
+        throw Stopped();
+      }
       made = SSHClient(
         socket,
         username: machine.username,
@@ -97,8 +111,7 @@ class SshLink implements Link {
           return false;
         },
       );
-      await made.authenticated.timeout(const Duration(seconds: 25));
-      if (_closed) throw LinkError('Stopped.');
+      await Future.any([made.authenticated, _stop.future]).timeout(const Duration(seconds: 25));
       return _client = made;
     } catch (e) {
       made?.close();
@@ -112,15 +125,18 @@ class SshLink implements Link {
         SSHAuthFailError() => KeyRefused(machine),
         SocketException() => LinkError('Could not reach ${machine.title} (${e.message}).'),
         TimeoutException() => LinkError('${machine.title} did not answer in time.'),
-        SSHAuthAbortError() || SSHHostkeyError() => LinkError('Could not log in to ${machine.title}.'),
+        SSHHostkeyError() => LinkError('Could not log in to ${machine.title}.'),
         _ => LinkError('The connection to ${machine.title} was lost.'),
       };
 
   @override
-  Future<Map<String, dynamic>> request(Map<String, dynamic> request) async {
+  Future<Map<String, dynamic>> request(Map<String, dynamic> request) =>
+      _closed ? Future.error(Stopped()) : Future.any([_request(request), _stop.future]);
+
+  Future<Map<String, dynamic>> _request(Map<String, dynamic> request) async {
     final client = await _connect();
     try {
-      return await _ask(client, request).timeout(const Duration(seconds: 40));
+      return await _ask(client, request);
     } catch (e) {
       if (e is! NoHelper) {
         client.close();
@@ -131,10 +147,10 @@ class SshLink implements Link {
   }
 
   Future<Map<String, dynamic>> _ask(SSHClient client, Map<String, dynamic> request) async {
-    final session = await client.execute(command);
+    final session = await client.execute(command).timeout(_silence);
     final out = BytesBuilder(copy: false), err = BytesBuilder(copy: false);
     final read = Future.wait([
-      session.stdout.forEach((d) {
+      session.stdout.timeout(_silence).forEach((d) {
         if (out.length + d.length > _most) throw LinkError('The reply of ${machine.title} is too long.');
         out.add(d);
       }),
@@ -145,7 +161,8 @@ class SshLink implements Link {
     session.stdin.add(Uint8List.fromList(utf8.encode(jsonEncode(request))));
     await session.stdin.close();
     await read;
-    await session.done;
+    await session.done.timeout(_silence);
+    if (session.exitCode == null && session.exitSignal == null) throw LinkError('The connection to ${machine.title} was lost.');
     // A login script may print something first: the reply is the last line.
     final lines = utf8.decode(out.takeBytes(), allowMalformed: true).trim().split('\n');
     try {
@@ -162,6 +179,7 @@ class SshLink implements Link {
   @override
   void close() {
     _closed = true;
+    if (!_stop.isCompleted) _stop.completeError(Stopped());
     _client?.close();
     _client = null;
   }

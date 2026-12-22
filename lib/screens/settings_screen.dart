@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import '../services/store.dart';
 import '../theme.dart';
 import '../version.dart';
+import '../widgets/lock_gate.dart';
 import '../widgets/scope.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -14,11 +15,13 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool? _lock;
+  bool _canAsk = true;
 
   @override
   void initState() {
     super.initState();
     Store.lock().then((v) => mounted ? setState(() => _lock = v) : null, onError: (Object _) {});
+    LockGate.phoneCanAsk().then((v) => mounted ? setState(() => _canAsk = v) : null);
   }
 
   Future<void> _save(Future<void> Function() step) async {
@@ -67,11 +70,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           SwitchListTile(
             title: const Text('App lock'),
-            subtitle: const Text('Ask for my fingerprint, face or PIN on opening, and after a minute away. Your answers go to Claude in your name.'),
+            subtitle: Text(_canAsk
+                ? 'Ask for my fingerprint, face or PIN on opening, and after a minute away. Your answers go to Claude in your name.'
+                : 'This phone has no screen lock, so the app has nothing to ask for and opens for anyone. Set one in the phone\'s settings.'),
             value: _lock ?? true,
             onChanged: _lock == null
                 ? null
                 : (v) => _save(() async {
+                      if (!v && !(await LockGate.ask()).open) return;
                       await Store.setLock(v);
                       if (mounted) setState(() => _lock = v);
                     }),

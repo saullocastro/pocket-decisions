@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:clock/clock.dart';
 import 'package:flutter/foundation.dart';
 
 import '../models/machine.dart';
@@ -44,10 +45,11 @@ class Decisions extends ChangeNotifier {
   final Link Function(Machine) _link;
   final Map<String, MachineState> _states = {};
   final Map<String, Future<void>> _running = {};
+  final Map<String, ({Link link, DateTime since})> _links = {};
   final Set<String> _again = {};
   List<Machine> machines = [];
   List<Pending> outbox = [];
-  Map<String, String> _drafts = {};
+  Map<String, Draft> _drafts = {};
   bool loaded = false;
   bool _disposed = false;
   Timer? _draftTimer;
@@ -68,9 +70,11 @@ class Decisions extends ChangeNotifier {
   }
 
   Future<void> load() async {
-    machines = await Store.machines();
-    outbox = await Store.outbox();
-    _drafts = await Store.drafts();
+    // All or nothing: saving what was read halfway would lose the rest.
+    final (m, o, d) = (await Store.machines(), await Store.outbox(), await Store.drafts());
+    machines = m;
+    outbox = o;
+    _drafts = d;
     for (final m in machines) {
       final saved = await Store.overview(m.id);
       if (saved == null) continue;
@@ -80,6 +84,11 @@ class Decisions extends ChangeNotifier {
     }
     loaded = true;
     _changed();
+  }
+
+  /// Before what is saved has been read, a change would overwrite it.
+  void _mustBeLoaded() {
+    if (!loaded) throw StateError('What is saved on this phone could not be read yet.');
   }
 
   // -------------------------------------------------------------- reading
@@ -129,6 +138,16 @@ class Decisions extends ChangeNotifier {
 
   bool needsAuthor(Entry e, Question q) => standing(e, q).index <= Standing.changed.index;
 
+  /// What is still only on this phone, and not on its way at this moment.
+  List<Pending> unsent([Entry? e]) => (e == null ? outbox : pendingOf(e))
+      .where((p) => p.state == PendingState.waiting && (!state(p.machine).busy || state(p.machine).error != null))
+      .toList();
+
+  /// Whether a question was closed, rather than missing from a file that is
+  /// being edited.
+  bool closed(Entry e, String question) =>
+      pending(e, question)?.state == PendingState.closed || e.project.recent.any((c) => c.question == question);
+
   /// Answers whose question, or whole project, was gone when they arrived.
   List<Pending> strays(Entry e) => pendingOf(e)
       .where((p) => p.kind == null && p.state != PendingState.sent)
@@ -164,7 +183,7 @@ class Decisions extends ChangeNotifier {
     );
     // It takes the place of an earlier one.
     await _put(p, (o) => o.machine == p.machine && o.project == p.project && o.question == p.question);
-    setDraft(e, q.id, '');
+    setDraft(e, q.id, null, '');
   }
 
   /// Sends a standard prompt to the project's session.
@@ -174,12 +193,18 @@ class Decisions extends ChangeNotifier {
       );
 
   Future<void> _put(Pending p, bool Function(Pending) replaced) async {
-    final before = outbox;
+    _mustBeLoaded();
+    final old = outbox.where(replaced).toList();
     outbox = [...outbox.where((o) => !replaced(o)), p];
     try {
       await _saveOutbox();
     } catch (_) {
-      outbox = before;
+      // Only this one: another may have been added meanwhile. The phone may
+      // have it all the same, so what stands now is saved once more.
+      if (outbox.contains(p)) {
+        outbox = [...outbox.where((o) => o != p), ...old];
+        await _saveOutbox().catchError((Object _) {});
+      }
       rethrow;
     }
     _changed();
@@ -188,24 +213,26 @@ class Decisions extends ChangeNotifier {
 
   /// Takes something that hasn't arrived out of the outbox.
   Future<void> discard(Pending p) async {
+    _mustBeLoaded();
     outbox = [...outbox.where((o) => o.id != p.id)];
     _changed();
     await _saveOutbox();
   }
 
   String _draftKey(Entry e, String question) => '${e.machine.id}/${e.project.key}/$question';
-  String draft(Entry e, String question) => _drafts[_draftKey(e, question)] ?? '';
+  Draft? draft(Entry e, String question) => _drafts[_draftKey(e, question)];
 
-  void setDraft(Entry e, String question, String text) {
-    final key = _draftKey(e, question);
-    if ((_drafts[key] ?? '') == text) return;
-    text.isEmpty ? _drafts.remove(key) : _drafts[key] = text;
+  void setDraft(Entry e, String question, Reply? reply, String text) {
+    final key = _draftKey(e, question), old = _drafts[key];
+    if ((old?.note ?? '') == text && (text.isEmpty || old?.reply == reply)) return;
+    text.isEmpty ? _drafts.remove(key) : _drafts[key] = Draft(reply, text);
     _draftTimer?.cancel();
     _draftTimer = Timer(const Duration(milliseconds: 500), saveDrafts);
   }
 
   Future<void> saveDrafts() async {
     _draftTimer?.cancel();
+    if (!loaded) return;
     try {
       await Store.saveDrafts(_drafts);
     } catch (e) {
@@ -215,16 +242,22 @@ class Decisions extends ChangeNotifier {
   }
 
   Future<void> saveMachine(Machine m) async {
+    _mustBeLoaded();
     final known = machines.any((o) => o.id == m.id);
     final next = [for (final o in machines) o.id == m.id ? m : o, if (!known) m];
     await Store.saveMachines(next);
     machines = next;
+    // It may be another computer now, which doesn't have these.
+    for (final p in outbox.where((p) => p.machine == m.id && p.state == PendingState.sent)) {
+      p.state = PendingState.waiting;
+    }
     state(m.id).error = null;
     _changed();
     unawaited(sync(m.id));
   }
 
   Future<void> removeMachine(Machine m) async {
+    _mustBeLoaded();
     final next = [...machines.where((o) => o.id != m.id)];
     await Store.saveMachines(next);
     machines = next;
@@ -240,6 +273,17 @@ class Decisions extends ChangeNotifier {
   // -------------------------------------------------------------- syncing
 
   Future<void> syncAll() => Future.wait([for (final m in machines) sync(m.id)]);
+
+  /// Starts over what has been under way for longer than [age]: after the
+  /// phone changed networks, its connection may hang until it times out.
+  Future<void> syncAfresh([Duration age = Duration.zero]) {
+    for (final e in _links.entries.toList()) {
+      if (clock.now().difference(e.value.since) < age) continue;
+      _again.add(e.key);
+      e.value.link.close();
+    }
+    return syncAll();
+  }
 
   /// Sends what waits for a machine and fetches its questions. One at a
   /// time for each: asked for meanwhile, it runs once more.
@@ -268,10 +312,12 @@ class Decisions extends ChangeNotifier {
     final s = state(id)..busy = true;
     _changed();
     final link = _link(m);
+    _links[id] = (link: link, since: clock.now());
     try {
       for (final p in outbox.where((p) => p.machine == id && p.state == PendingState.waiting).toList()) {
         if (!outbox.contains(p)) continue; // replaced or discarded meanwhile
         final reply = await link.request(p.request);
+        if (!machines.contains(m)) return; // removed or edited meanwhile
         switch (reply['result']) {
           case 'stored':
             p
@@ -305,13 +351,17 @@ class Decisions extends ChangeNotifier {
         await _saveOutbox();
         _lookAgain(id);
       }
+      if (!machines.contains(m)) return;
       await Store.saveOverview(id, {'at': s.at!.toIso8601String(), 'overview': reply});
+    } on Stopped {
+      // It starts over at once.
     } on LinkError catch (e) {
       s.error = e;
     } catch (e) {
       s.error = LinkError('Could not save on this phone: $e');
     } finally {
       link.close();
+      _links.remove(id);
       s.busy = false;
       _changed();
     }

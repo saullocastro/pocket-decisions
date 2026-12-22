@@ -110,7 +110,7 @@ class ProjectScreen extends StatelessWidget {
         ],
       ),
       body: RefreshIndicator(
-        onRefresh: () => decisions.sync(machine),
+        onRefresh: () => decisions.syncAfresh(const Duration(seconds: 5)),
         child: ListView(
           padding: const EdgeInsets.only(bottom: 32),
           physics: const AlwaysScrollableScrollPhysics(),
@@ -135,10 +135,12 @@ class ProjectScreen extends StatelessWidget {
             _status(context, e, asked),
             for (final s in decisions.strays(e))
               Notice(
-                text: s.state == PendingState.closed || s.reason == null
+                text: decisions.closed(e, s.question!)
                     ? '${s.question} (${s.title}) was closed before your answer arrived. You answered: '
                         '${s.reply.label}${s.note.isEmpty ? '' : ', ${s.note}'}'
-                    : 'Your answer to ${s.question} (${s.title}) still waits: ${s.reason}',
+                    : 'Your answer to ${s.question} (${s.title}) is still on this phone: '
+                        '${s.reason ?? 'the question is not in the file at the moment.'} You answered: '
+                        '${s.reply.label}${s.note.isEmpty ? '' : ', ${s.note}'}',
                 actions: [TextButton(onPressed: () => decisions.discard(s), child: const Text('Dismiss'))],
               ),
             if (waiting.isNotEmpty) heading('Waiting for you'),

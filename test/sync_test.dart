@@ -87,6 +87,7 @@ void main() {
     machine = Machine(id: 'm1', hostname: '127.0.0.1', port: int.parse(port.split(' ')[1]), username: 'me');
     file('keys').writeAsStringSync(publicLineFromPem(await Store.key()));
     d = Decisions();
+    await d.load();
     await d.saveMachine(machine);
     await d.sync(machine.id);
     if (error() case final UnknownHost e) await e.trust();
@@ -249,6 +250,50 @@ void main() {
     expect(d.lost.single.note, 'Yes');
   });
 
+  test('a connection that went dead is left at once on coming back', () async {
+    // Passes everything on, until it freezes.
+    var frozen = false;
+    final proxy = await ServerSocket.bind('127.0.0.1', 0);
+    addTearDown(proxy.close);
+    proxy.listen((a) async {
+      if (frozen) return;
+      final b = await Socket.connect('127.0.0.1', machine.port);
+      for (final (from, to) in [(a, b), (b, a)]) {
+        to.done.ignore();
+        from.listen((data) => frozen ? null : to.add(data), onError: (Object _) {}, onDone: () => frozen ? null : to.destroy());
+      }
+    });
+    await Store.saveKnownHosts((await Store.knownHosts()).replaceAll(':${machine.port}', ':${proxy.port}'));
+    await d.saveMachine(Machine(id: 'm1', hostname: '127.0.0.1', port: proxy.port, username: 'me'));
+    await d.sync(machine.id);
+    expect(error(), isNull);
+    for (final when in ['before login', 'in the reply']) {
+      file('slow').writeAsStringSync('');
+      frozen = when == 'before login';
+      await d.answer(entry(), q('Q12'), Reply.custom, when);
+      await Future<void>.delayed(const Duration(seconds: 1));
+      frozen = true;
+      expect(d.state('m1').busy, isTrue);
+      file('slow').deleteSync();
+      final clock = Stopwatch()..start();
+      final again = d.syncAfresh();
+      frozen = false;
+      await again;
+      expect(clock.elapsed, lessThan(const Duration(seconds: 6)), reason: when);
+      expect(error(), isNull, reason: when);
+      expect(d.outbox, isEmpty, reason: when);
+      expect((await there())['Q12'], containsPair('note', when));
+    }
+  });
+
+  test('the machine became another computer', () async {
+    await d.answer(entry(), q('Q12'), Reply.agree, '');
+    d.outbox.single.state = PendingState.sent; // to the old one
+    await d.saveMachine(Machine(id: 'm1', hostname: '127.0.0.1', port: machine.port, username: 'me', label: 'New'));
+    await d.sync(machine.id);
+    expect((await there()).keys, ['Q12']);
+  });
+
   test('browses and chooses folders', () async {
     Directory('${home.path}/second/.git').createSync(recursive: true);
     final link = d.open(machine);
@@ -273,12 +318,12 @@ void main() {
   });
 
   test('drafts survive', () async {
-    d.setDraft(entry(), 'Q12', 'half a thou');
+    d.setDraft(entry(), 'Q12', Reply.explain, 'half a thou');
     await d.saveDrafts();
     d.dispose();
     d = Decisions();
     await d.load();
-    expect(d.draft(entry(), 'Q12'), 'half a thou');
+    expect((d.draft(entry(), 'Q12')!.reply, d.draft(entry(), 'Q12')!.note), (Reply.explain, 'half a thou'));
   });
 
   test('an outbox entry reads back as it was', () {
