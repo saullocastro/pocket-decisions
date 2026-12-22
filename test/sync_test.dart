@@ -227,11 +227,17 @@ void main() {
     expect((await there())['Q12'], containsPair('reply', 'explain'));
   });
 
-  test('sends a prompt', () async {
+  test('sends a prompt, and takes it back', () async {
     await d.ask(entry(), 'update');
     await d.sync(machine.id);
     expect(d.outbox, isEmpty);
     expect(entry().project.asks.single.kind, 'update');
+    final link = d.open(machine);
+    addTearDown(link.close);
+    final reply = await link.request({'op': 'cancel', 'project': entry().project.key, 'id': entry().project.asks.single.id});
+    expect(reply['result'], 'cancelled');
+    await d.sync(machine.id);
+    expect(entry().project.asks, isEmpty);
   });
 
   test('an answer to a project that was removed is shown as lost', () async {
