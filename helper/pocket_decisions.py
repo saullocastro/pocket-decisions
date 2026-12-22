@@ -741,6 +741,13 @@ def came_from(session):
     here = [s for s in everyone() if s["id"] != session["id"] and s.get("dir") == session["dir"] and s.get("host") == session["host"]
             and not s.get("background")]
     there, job = [s for s in here if alive(s)], noted(session, "jobId")
+    if job:
+        # /fork says it: that one goes on in the terminal.
+        state = load(os.path.join(os.path.dirname(notes_folder()), "jobs", re.sub(r"[^\w-]", "_", str(job)), "state.json"))
+        parent = state.get("forkParentSessionId") if isinstance(state, dict) else None
+        parent = next((s for s in everyone() if s["id"] == parent), None)
+        if parent:
+            return parent, True
     for _ in range(10):
         left = [noted(s, "parkedJobId") for s in there] if job else []
         same = [s for s, to in zip(there, left) if to == job]

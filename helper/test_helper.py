@@ -787,11 +787,19 @@ class Sessions(Helper):
     def test_one_sent_to_the_background_by_its_command(self):
         """/background: Claude Code first ends the one in the terminal."""
         self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.write("{}", self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
+        self.hook("start", session="a0", source="startup"); self.other("a0"); self.change("a0", introduced=False); self.write("{}", self.home + "/.claude/sessions/%d.json" % self.session("a0")["pid"])
         topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic); self.hook("edit", session="s2", tool_input={"file_path": topic}); self.other("s2")
         self.hook("end", session="s1"); self.background("b", {"jobId": "j"}, source="fork"); self.assertTrue(self.owns("b")); self.assertEqual(self.session("b")["introduced"], self.file)
         # Not one that was closed a while ago; nor does it get what the other one has.
         self.change("b", state="ended", since="2026-01-01T00:00:00Z"); self.change("s1", since="2026-01-01T00:00:00Z")
         self.background("c", {"jobId": "k"}, source="fork"); self.assertEqual(self.session("c")["introduced"], "other"); self.assertNotIn("file", self.session("c"))
+        self.change("a0", state="ended", since="2026-01-01T00:00:00Z"); self.background("d", {"jobId": "l"}, source="fork"); self.assertNotIn("file", self.session("d"))
+
+    def test_a_fork_just_after_another_was_closed(self):
+        """/fork: the one it is a copy of goes on in the terminal, so its note says nothing. Claude Code's job does."""
+        self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.write("{}", self.home + "/.claude/sessions/%d.json" % self.session("s2")["pid"])
+        os.makedirs(self.home + "/.claude/jobs/j"); self.write(json.dumps({"forkParentSessionId": "s2"}), self.home + "/.claude/jobs/j/state.json"); self.hook("end", session="s1")
+        self.background("b", {"jobId": "j"}, source="fork"); self.assertEqual(self.session("b")["introduced"], "other"); self.assertTrue(self.owns("s1"))
 
     def test_of_two_in_the_agent_view_the_right_one_is_the_origin(self):
         self.alive("s1"); self.hook("start", session="s2", source="startup"); self.other("s2"); self.other("s1")
