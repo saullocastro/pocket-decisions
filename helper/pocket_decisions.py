@@ -705,6 +705,7 @@ def unheard():
             pid, start, path = int(name[:-5]), note.get("procStart"), note.get("cwd")
             # In a home that machines share, it may be of another one.
             if (start and process_start(pid) == str(start) and (pid, str(start)) not in known and note.get("kind", "interactive") == "interactive"
+                    and note.get("entrypoint", "cli") == "cli"  # not claude -p and the like, of which no hook tells
                     and not note.get("parkedJobId") and isinstance(path, str) and os.path.isabs(path)):
                 found.append(os.path.realpath(path))
         except (OSError, ValueError, AttributeError):
@@ -712,22 +713,41 @@ def unheard():
     return found
 
 
+def noted(session, name):
+    """What Claude Code notes of a session: "" if nothing, None if there is no
+    note that can be read."""
+    try:
+        with open(os.path.join(notes_folder(), "%d.json" % session["pid"]), encoding="utf-8") as f:
+            return json.load(f).get(name) or "" if session.get("host") == socket.gethostname() else None
+    except (OSError, ValueError, AttributeError, KeyError, TypeError):
+        return None
+
+
 def goes_on(session, other):
     """Whether this one goes on, in the background, with the conversation of
     another that went to the agent view."""
     if not session.get("background"):
         return False
-    said = []
-    for s, name in ((session, "jobId"), (other, "parkedJobId")):
-        try:
-            with open(os.path.join(notes_folder(), "%d.json" % s["pid"]), encoding="utf-8") as f:
-                said.append(s.get("host") == socket.gethostname() and json.load(f).get(name))
-        except (OSError, ValueError, AttributeError, KeyError, TypeError):
-            pass
-    if len(said) == 2 and all(said):
-        return said[0] == said[1]
+    job, left = noted(session, "jobId"), noted(other, "parkedJobId")
+    if job and left is not None:
+        return job == left
     # An older version doesn't say. Not one with work of its own, then.
     return bool(session.get("forked")) or session.get("introduced") != "other"
+
+
+def came_from(session):
+    """The session in a terminal whose conversation this new one in the
+    background goes on with, as far as can be told, and whether it is sure."""
+    there = [s for s in everyone() if s["id"] != session["id"] and s.get("dir") == session["dir"] and s.get("host") == session["host"]
+             and not s.get("background") and alive(s)]
+    job = noted(session, "jobId")
+    # Its note may not be written yet: then one that isn't known to be still
+    # there, or else any of them.
+    same = [s for s in there if job and noted(s, "parkedJobId") == job]
+    likely = same or [s for s in there if s.get("state") == "moved" or in_view(s)] or there
+    # If one of these has work of its own, better to take it for that one: the
+    # questions of another are not lost for being left alone.
+    return next((s for s in likely if s.get("introduced") == "other"), likely[0] if likely else {}), bool(same) or len(there) == 1
 
 
 def in_view(session):
@@ -942,8 +962,14 @@ def on_start(data):
         before = max((s for s in everyone() if s["id"] != session["id"] and same_process(s, session)), key=lambda s: s.get("since", ""), default={})
     if session.get("background"):
         moved(session)
+        if source == "fork" and not before:
+            before, sure = came_from(session)
+            if sure and before.get("file"):
+                session = update_session(data, file=before["file"])
     forget()
     if not folder_of(session["dir"]):
+        if session.get("introduced"):
+            update_session(data, introduced=False)  # to be told, should it be chosen again
         return
     project = own_project(dict(session, introduced=before.get("introduced")), starting=source not in ("compact", "fork"))
     texts = [introduction(session, project)]

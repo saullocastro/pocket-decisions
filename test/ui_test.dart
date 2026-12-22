@@ -598,6 +598,11 @@ void main() {
     expect(again.nameOf(again.projects.single), 'My bridge');
     await again.rename('m1', '/home/ada/bridge', ' ');
     expect(again.nameOf(again.projects.single), 'Bridge monitoring');
+    // One that can't be kept isn't shown as if it were.
+    final odd = _Odd.use()..onWrite = _Odd.full;
+    await expectLater(again.rename('m1', '/home/ada/bridge', 'Lost'), throwsA(isA<PlatformException>()));
+    expect(again.nameOf(again.projects.single), 'Bridge monitoring');
+    odd.onWrite = null;
     await again.rename('m1', '/home/ada/bridge', 'Other');
     await again.removeMachine(lab);
     expect(await Store.names(), isEmpty);
@@ -617,6 +622,26 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('My bridge: data'), findsNothing);
     expect(find.text('My bridge'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('a long name leaves room for the folders', (t) async {
+    fake.reply = (r) => r['op'] == 'browse'
+        ? {
+            'version': 1, 'path': '/home/ada/bridge', 'parent': '/home/ada', 'chosen': true, 'more': 0, //
+            'folders': [
+              {'name': 'data', 'path': '/home/ada/bridge/data', 'chosen': false, 'session': false, 'questions': false, 'project': false},
+            ],
+          }
+        : null;
+    t.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+    final d = await start(t, fake, size: const Size(360, 640));
+    await d.rename('m1', '/home/ada/bridge', 'The monitoring of the bridge over the river near the village');
+    await t.pumpAndSettle();
+    await tap(t, find.byTooltip('Add a project'));
+    expect(find.text('data').hitTestable(), findsOneWidget);
+    expect(t.takeException(), isNull);
     await end(t, d);
   });
 

@@ -131,7 +131,7 @@ class _BrowseScreenState extends State<BrowseScreen> {
                       onPressed: _busy || root ? null : () => _go(list.parent),
                     ),
                     title: Text(list.path, maxLines: 2, overflow: TextOverflow.ellipsis),
-                    subtitle: switch (decisions.ownName(machine, list.path)) { final n? when list.chosen => Text(n), _ => null },
+                    subtitle: switch (decisions.ownName(machine, list.path)) { final n? when list.chosen => Text(n, maxLines: 1, overflow: TextOverflow.ellipsis), _ => null },
                     trailing: list.chosen
                         ? Row(
                             mainAxisSize: MainAxisSize.min,

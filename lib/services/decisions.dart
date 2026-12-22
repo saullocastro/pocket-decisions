@@ -269,9 +269,18 @@ class Decisions extends ChangeNotifier {
     _mustBeLoaded();
     final next = {for (final e in _names.entries) e.key: {...e.value}}, own = next.putIfAbsent(machine, () => {});
     name.trim().isEmpty ? own.remove(folder) : own[folder] = name.trim();
+    final old = _names;
     _names = next;
     _changed();
-    await Store.saveNames(next);
+    try {
+      await Store.saveNames(next);
+    } catch (_) {
+      if (identical(_names, next)) {
+        _names = old;
+        _changed();
+      }
+      rethrow;
+    }
   }
 
   /// Adds a folder to the projects of a machine, or removes it.

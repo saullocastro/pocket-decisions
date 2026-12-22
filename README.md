@@ -30,7 +30,7 @@ So whoever holds the app's key can instruct your Claude sessions as you.
 
 You choose which folders are projects, by browsing the machine from the app. In all others the helper stays silent. Each project shows whether its questions file is fine, missing, in an older layout or has mistakes, and for each there is a standard prompt you can send to its session, such as to convert the file. Nothing is converted before you say so.
 
-A project is called what its questions file or its folder says, or what you rename it to; your names stay on the phone. If Claude runs in a folder you didn't choose, the app says so and offers to add it. A session that was open before the helper was installed shows up once you type any message in it.
+A project is called what its questions file or its folder says, or what you rename it to; your names stay on the phone. If a project has had no session yet, but Claude runs in folders you didn't choose, it names them and offers to add them; so does the page to choose projects. A session that was open before the helper was installed shows up once you type any message in it.
 
 ## The helper by hand
 
