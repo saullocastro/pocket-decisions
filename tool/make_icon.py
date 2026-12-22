@@ -122,6 +122,10 @@ def main():
     mono = Image.new("RGBA", fg.size, (255, 255, 255, 0))
     mono.putalpha(mask)
     mono.save(icons / "monochrome.png", optimize=True)
+    # The same for the notification, at 24 dp with a rim of one.
+    notice = Image.new("RGBA", (96, 96), (255, 255, 255, 0))
+    notice.paste(mono.crop(mono.getbbox()).resize((88, 88), Image.LANCZOS), (4, 4))
+    notice.save(icons / "notice.png", optimize=True)
     print("Wrote", icons)
 
 

@@ -21,8 +21,9 @@ class LockGate extends StatefulWidget {
   static Future<bool> Function()? debugAsk;
 
   /// Whether the app is shut now, for what lies outside of it: the back
-  /// button.
-  static bool shut = false;
+  /// button, and what counts as seen.
+  static bool get shut => state.value;
+  static final ValueNotifier<bool> state = ValueNotifier(false);
 
   /// Asks the phone whether this is the author.
   static Future<({bool open, String? message})> ask() async {
@@ -171,7 +172,7 @@ class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    LockGate.shut = _locked;
+    LockGate.state.value = _locked;
     return Stack(
       children: [
         // Kept alive, so that coming back finds everything as it was.

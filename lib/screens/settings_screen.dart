@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../services/background.dart';
+import '../services/notices.dart';
 import '../services/store.dart';
 import '../theme.dart';
 import '../version.dart';
@@ -16,11 +18,13 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   bool? _lock;
   bool _canAsk = true;
+  NotifyAbout? _about;
 
   @override
   void initState() {
     super.initState();
     Store.lock().then((v) => mounted ? setState(() => _lock = v) : null, onError: (Object _) {});
+    if (Background.possible) Store.notifyAbout().then((v) => mounted ? setState(() => _about = v) : null, onError: (Object _) {});
     LockGate.phoneCanAsk().then((v) => mounted ? setState(() => _canAsk = v) : null);
   }
 
@@ -30,6 +34,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e) {
       if (mounted) snack(context, 'Could not save the setting: $e');
     }
+  }
+
+  Future<void> _notify(NotifyAbout about) async {
+    final decisions = DecisionsScope.read(context);
+    if (about != NotifyAbout.nothing && !await Notices.phone.allowed()) {
+      if (mounted) snack(context, 'First allow notifications for Pocket Decisions, in the phone\'s settings.');
+      return;
+    }
+    // In this order, a check that isn't wanted finds nothing to do.
+    await Store.setNotifyAbout(about);
+    await Background.schedule(about != NotifyAbout.nothing);
+    if (about == NotifyAbout.nothing) {
+      await Herald.hush();
+    } else if (decisions.loaded) {
+      await Herald.tell(decisions, seen: true); // only what comes from now on
+    }
+    if (mounted) setState(() => _about = about);
   }
 
   @override
@@ -68,6 +89,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
+          if (_about != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Notify me of new questions', style: text.titleMedium),
+                  const SizedBox(height: 12),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<NotifyAbout>(
+                      showSelectedIcon: false,
+                      segments: [for (final n in NotifyAbout.values) ButtonSegment(value: n, label: Text(n.label))],
+                      selected: {_about!},
+                      onSelectionChanged: (s) => _save(() => _notify(s.first)),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'While the app is closed, it looks about every 15 minutes, less often while the phone sleeps. '
+                    'It also sends answers that couldn\'t be sent before. The notification names the projects, not the questions.',
+                    style: text.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+            ),
           SwitchListTile(
             title: const Text('App lock'),
             subtitle: Text(_canAsk

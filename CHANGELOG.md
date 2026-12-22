@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.0 (2026-12-22)
+
+- **Notifications of new questions**, on Android. In *Settings*, choose *Blocking* or *All*; they are off until then. While the app is closed, the phone looks about every 15 minutes, less often while it sleeps, and also sends answers that couldn't be sent before. The notification says how many questions wait and in which projects, not what they ask, as it may show on a locked phone. It goes away once you have seen them in the app.
+- The helper on your machines is the same as in 0.1.3.
+
 ## 0.1.3 (2026-12-22)
 
 After installing it, run the two commands of step 1 of the setup again on each machine, to renew the helper there. Version 0.1.2 was not released; its fixes are in here.

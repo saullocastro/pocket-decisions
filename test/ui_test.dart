@@ -9,9 +9,11 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pocket_decisions/models/machine.dart';
 import 'package:pocket_decisions/models/overview.dart';
 import 'package:pocket_decisions/models/pending.dart';
+import 'package:pocket_decisions/services/background.dart';
 import 'package:pocket_decisions/services/decisions.dart';
 import 'package:pocket_decisions/services/keys.dart';
 import 'package:pocket_decisions/services/link.dart';
+import 'package:pocket_decisions/services/notices.dart';
 import 'package:pocket_decisions/services/store.dart';
 import 'package:pocket_decisions/version.dart';
 import 'package:pocket_decisions/widgets/lock_gate.dart';
@@ -643,6 +645,108 @@ void main() {
     expect(find.text('data').hitTestable(), findsOneWidget);
     expect(t.takeException(), isNull);
     await end(t, d);
+  });
+
+  group('new questions', () {
+    late FakeNotices phone;
+    late List<bool> scheduled;
+
+    setUp(() {
+      Notices.phone = phone = FakeNotices();
+      scheduled = [];
+      Background.debugPossible = true;
+      Background.debugSchedule = (on) async => scheduled.add(on);
+      addTearDown(() {
+        Turns.appEnds();
+        Background.debugPossible = null;
+        Background.debugSchedule = null;
+      });
+    });
+
+    /// The app answers in the time of the test, the one who asks in ours.
+    Future<void> androidLooks(WidgetTester t) async {
+      var over = false;
+      await t.runAsync(() async {
+        unawaited(BackgroundCheck(() => throw StateError('the app is there')).run().then((_) => over = true));
+      });
+      for (var i = 0; i < 100 && !over; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await t.pump();
+      }
+      expect(over, isTrue);
+    }
+
+    testWidgets('are told of if the author wants it', (t) async {
+      final d = await start(t, fake);
+      expect(scheduled, isEmpty);
+      await tap(t, find.byTooltip('Settings'));
+      phone.allows = false;
+      await tap(t, find.text('All'));
+      expect(find.textContaining('First allow notifications'), findsOneWidget);
+      expect((scheduled.length, await Store.notifyAbout()), (0, NotifyAbout.nothing));
+      phone.allows = true;
+      await tap(t, find.text('All'));
+      expect((scheduled.last, await Store.notifyAbout()), (true, NotifyAbout.all));
+      expect((await Store.told()).seen, hasLength(2)); // those of now
+      await tap(t, find.text('Blocking'));
+      expect(await Store.notifyAbout(), NotifyAbout.blocking);
+      phone.allows = false; // no matter for turning it off
+      await tap(t, find.text('Off'));
+      expect((scheduled.last, await Store.notifyAbout(), phone.cleared), (false, NotifyAbout.nothing, 1));
+      expect((await Store.told()).seen, isEmpty);
+      await end(t, d);
+    });
+
+    testWidgets('are not told of when the app shows them', (t) async {
+      final d = await start(t, fake, saved: {'notify': 'all'});
+      expect(scheduled, [true]);
+      expect((await Store.told()).seen, hasLength(2));
+      final p = fake.projects.single;
+      p['questions'] = [...p['questions'] as List, question('Q14', 'And this?')];
+      await d.syncAll();
+      await t.pumpAndSettle();
+      expect((await Store.told()).seen, hasLength(3));
+      expect(phone.said, isEmpty);
+      await end(t, d);
+    });
+
+    testWidgets('are told of while the app is out of sight', (t) async {
+      final d = await start(t, fake, saved: {'notify': 'all'});
+      for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      final p = fake.projects.single;
+      p['questions'] = [...p['questions'] as List, question('Q14', 'And this?')];
+      await androidLooks(t);
+      expect(phone.said, ['1 question waits for you|Bridge monitoring: 1']);
+      for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+        t.binding.handleAppLifecycleStateChanged(s);
+      }
+      await t.pumpAndSettle();
+      expect(phone.cleared, 1);
+      await end(t, d);
+    });
+
+    testWidgets('behind the lock are not seen', (t) async {
+      LockGate.debugAsk = () async => false;
+      final d = await start(t, fake, saved: {'notify': 'all'});
+      expect((await Store.told()).seen, isEmpty);
+      await androidLooks(t);
+      expect(phone.said, hasLength(1));
+      LockGate.debugAsk = () async => true;
+      await tap(t, find.text('Unlock'));
+      expect(phone.cleared, 1);
+      await end(t, d);
+    });
+
+    testWidgets('are no setting where the phone can not look for them', (t) async {
+      Background.debugPossible = false;
+      final d = await start(t, fake, saved: {'notify': 'all'});
+      expect(scheduled, isEmpty);
+      await tap(t, find.byTooltip('Settings'));
+      expect(find.text('Notify me of new questions'), findsNothing);
+      await end(t, d);
+    });
   });
 
   testWidgets('says that Claude runs, but was not heard from', (t) async {

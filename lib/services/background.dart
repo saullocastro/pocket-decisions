@@ -88,6 +88,13 @@ class Turns {
     if (other != null) await _ask(other, _patience);
   }
 
+  @visibleForTesting
+  static void appEnds() {
+    _port?.close();
+    _port = null;
+    IsolateNameServer.removePortNameMapping(_app);
+  }
+
   /// Runs [check], unless the app is there to do it. [stop] has to make it
   /// end soon.
   static Future<void> checkStarts(Future<void> Function() check, Future<void> Function() stop) async {

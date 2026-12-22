@@ -5,8 +5,12 @@ import 'package:material_ui/material_ui.dart';
 import '../models/machine.dart';
 import '../models/overview.dart';
 import '../models/pending.dart';
+import '../services/background.dart';
 import '../services/decisions.dart';
+import '../services/notices.dart';
+import '../services/store.dart';
 import '../widgets/empty_state.dart';
+import '../widgets/lock_gate.dart';
 import '../widgets/parts.dart';
 import '../widgets/scope.dart';
 import 'browse_screen.dart';
@@ -28,17 +32,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _away = false;
   Timer? _timer;
   Object? _failed;
+  late final Decisions _decisions = DecisionsScope.read(context);
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _decisions.addListener(_seen);
+    LockGate.state.addListener(_seen);
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _decisions.removeListener(_seen);
+    LockGate.state.removeListener(_seen);
     _timer?.cancel();
     super.dispose();
   }
@@ -46,12 +55,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _load() async {
     final decisions = DecisionsScope.read(context);
     try {
+      if (Background.possible) await Turns.appStarts(_check);
       await decisions.load();
       if (mounted) setState(() => _failed = null);
       _start();
+      unawaited(_schedule());
     } catch (e) {
       if (mounted) setState(() => _failed = e);
     }
+  }
+
+  /// Again at each start: after an update, Android has to be told anew.
+  Future<void> _schedule() async {
+    try {
+      if (Background.possible && await Store.notifyAbout() != NotifyAbout.nothing) await Background.schedule(true);
+    } catch (e) {
+      debugPrint('Could not schedule the checks: $e');
+    }
+  }
+
+  /// Whether the author has the questions before them.
+  bool get _inSight =>
+      !LockGate.shut && (WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed) == AppLifecycleState.resumed;
+
+  /// What Android asks for now and then, while the app is out of sight.
+  Future<void> _check() async {
+    if (!mounted || !_decisions.loaded) return;
+    await _decisions.syncAll();
+    if (mounted) await Herald.tell(_decisions, seen: _inSight);
+  }
+
+  void _seen({bool leaving = false}) {
+    if (!Background.possible || !_decisions.loaded || !(_inSight || leaving && !LockGate.shut)) return;
+    if (!leaving && _decisions.machines.any((m) => _decisions.state(m.id).busy)) return; // more is coming
+    unawaited(Herald.tell(_decisions, seen: true).catchError((Object e) => debugPrint('Could not keep what was seen: $e')));
   }
 
   void _start({Duration? age}) {
@@ -71,6 +108,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _start(age: _away ? Duration.zero : const Duration(seconds: 5));
       _away = false;
     } else if (state == AppLifecycleState.paused) {
+      _seen(leaving: true);
       _away = true;
       _timer?.cancel();
       unawaited(decisions.saveDrafts());

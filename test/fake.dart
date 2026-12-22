@@ -7,6 +7,7 @@ import 'package:pocket_decisions/main.dart';
 import 'package:pocket_decisions/models/machine.dart';
 import 'package:pocket_decisions/services/decisions.dart';
 import 'package:pocket_decisions/services/link.dart';
+import 'package:pocket_decisions/services/notices.dart';
 import 'package:pocket_decisions/services/store.dart';
 import 'package:pocket_decisions/widgets/lock_gate.dart';
 
@@ -86,6 +87,25 @@ class FakeMachine implements Link {
     hold!.completeError(Stopped());
     hold = null;
   }
+}
+
+/// Stands in for the phone's notifications.
+class FakeNotices implements Notices {
+  final List<String> said = [];
+  final List<bool> quiet = [];
+  int cleared = 0;
+  bool allows = true;
+
+  @override
+  Future<bool> allowed() async => allows;
+  @override
+  Future<void> show(String title, String text, {required bool quiet}) async {
+    said.add('$title|$text');
+    this.quiet.add(quiet);
+  }
+
+  @override
+  Future<void> clear() async => cleared++;
 }
 
 final lab = Machine(id: 'm1', label: 'Lab server', hostname: 'lab.example.org', username: 'ada');

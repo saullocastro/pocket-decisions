@@ -74,12 +74,35 @@ class PhoneNotices implements Notices {
 
 /// Tells the author of new questions, each once.
 class Herald {
-  static Future<void> _last = Future.value();
+  static Future<void>? _last;
+
+  /// One after the other: each goes by what the one before has saved.
+  static Future<void> _next(Future<void> Function() step) {
+    final before = _last;
+    late final Future<void> mine;
+    mine = () async {
+      try {
+        await before;
+      } catch (_) {} // was told to who asked for it
+      try {
+        await step();
+      } finally {
+        if (identical(_last, mine)) _last = null;
+      }
+    }();
+    return _last = mine;
+  }
 
   /// Compares what waits for the author with what they were told before.
   /// While they look at the app, all of it is [seen], and nothing is said.
   static Future<void> tell(Decisions d, {required bool seen}) =>
-      _last = _last.catchError((Object _) {}).then((_) => _tell(d, seen: seen));
+      _next(() => _tell(d, seen: seen));
+
+  /// Takes the notification away, and forgets what was told.
+  static Future<void> hush() => _next(() async {
+        await Notices.phone.clear();
+        await Store.saveTold((told: {}, seen: {}, shown: null));
+      });
 
   static Future<void> _tell(Decisions d, {required bool seen}) async {
     final about = await Store.notifyAbout();
@@ -97,7 +120,8 @@ class Herald {
       for (final e in d.projects)
         if (e.project.status != FileStatus.ok) '${e.machine.id}/${e.project.key}/',
     ];
-    bool kept(String key) => waiting.containsKey(key) || unsure.any(key.startsWith);
+    bool kept(String key) =>
+        waiting.containsKey(key) || key.endsWith('!') && waiting.containsKey(key.substring(0, key.length - 1)) || unsure.any(key.startsWith);
     final of = {
       for (final e in waiting.entries)
         if (about == NotifyAbout.all || e.value.$2.needed == Needed.blocking) e.key: e.value,

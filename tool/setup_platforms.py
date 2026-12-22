@@ -113,8 +113,29 @@ def main() -> None:
                 else -> signingConfigs.getByName("debug")
             }""",
         )
-        gradle.write_text(text, encoding="utf-8")
-        print("Patched", gradle.relative_to(ROOT))
+    # The notifications (flutter_local_notifications) need a newer SDK to
+    # build with, and newer Java classes on older phones.
+    if "coreLibraryDesugaring" not in text:
+        for old, new in (
+            ("compileSdk = flutter.compileSdkVersion", "compileSdk = maxOf(37, flutter.compileSdkVersion)"),
+            ("    compileOptions {\n", "    compileOptions {\n        isCoreLibraryDesugaringEnabled = true\n"),
+        ):
+            if text.count(old) != 1:
+                sys.exit(f"Unexpected {gradle.relative_to(ROOT)}: update setup_platforms.py")
+            text = text.replace(old, new)
+        text += '\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+    gradle.write_text(text, encoding="utf-8")
+    print("Patched", gradle.relative_to(ROOT))
+
+    # The small icon of the notification. It is only known by its name, so it
+    # has to be kept from being left out as unused.
+    res = ROOT / "android/app/src/main/res"
+    for folder in ("drawable-xxxhdpi", "raw"):
+        (res / folder).mkdir(exist_ok=True)
+    shutil.copy(ROOT / "assets/icon/notice.png", res / "drawable-xxxhdpi/ic_notice.png")
+    (res / "raw/keep.xml").write_text('''<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@drawable/ic_notice" />
+''', encoding="utf-8")
 
     # iOS: display name, and the message shown when iOS asks for permission to
     # reach devices on the local network (e.g. a server at 192.168.x.x).
