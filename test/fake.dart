@@ -95,6 +95,8 @@ Future<Decisions> start(WidgetTester tester, FakeMachine fake, {List<Machine>? m
   tester.view.physicalSize = size * 2;
   tester.view.devicePixelRatio = 2;
   addTearDown(tester.view.reset);
+  FlutterSecureStorage.setMockInitialValues({});
+  await Store.eraseUnreadable(); // forgets the key of the test before
   FlutterSecureStorage.setMockInitialValues({...saved});
   await Store.saveMachines(machines ?? [lab]);
   LockGate.debugAsk ??= () async => true;
