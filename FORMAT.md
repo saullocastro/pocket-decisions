@@ -63,7 +63,7 @@ One decision per question. No secrets in the file.
 
 ## Answers
 
-The app never edits the questions file. Each answer is a new file in `.questions/answers/`, never changed afterwards:
+The app never edits the questions file. Each answer is a new file in `~/.pocket-decisions` on that machine, never changed afterwards. It is not in the project folder: a cloned repository must not be able to bring "answers" with it.
 
 ```json
 {"id": "k7f3qa", "question": "Q12", "wording": "5d1c9a02", "reply": "agree", "note": "", "at": "2026-12-22T09:15:00Z"}
@@ -79,4 +79,4 @@ The app never edits the questions file. Each answer is a new file in `.questions
 
 ## Closing a question
 
-Claude carries out the answer, then runs `applied k7f3qa "what was done"`. The helper moves the question to `QUESTIONS_DECIDED.md` with the author's exact words and that note. `withdraw Q14 "why"` closes one that no longer matters. Claude never removes a question by hand: the checker reports any that disappear.
+Claude carries out the answer, then runs `applied k7f3qa "what was done"`. The helper moves the question to `QUESTIONS_DECIDED.md` with the author's exact words and that note. `withdraw Q14 "why"` closes one that no longer matters. When the author answered in the session itself, `applied Q12 --said "their words" "what was done"`. `reask k7f3qa` drops an answer that no longer fits a reworded question, which stays open. Claude never removes a question by hand: the checker reports any that disappear.

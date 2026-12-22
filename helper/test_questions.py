@@ -1,5 +1,5 @@
 import os, re, unittest
-from questions import parse
+from pocket_decisions import parse
 EXAMPLE = re.search(r"```markdown\n(.*?)\n```", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "FORMAT.md"), encoding="utf-8").read(), re.S)[1]
 
 class Format(unittest.TestCase):
@@ -50,4 +50,7 @@ class Format(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertIn("# not a heading", a["text"]); self.assertTrue(a["options"]["A"].endswith("December."))
         self.assertEqual(a["recommended"], ["B", "C"])
-unittest.main()
+
+
+if __name__ == "__main__":
+    unittest.main()

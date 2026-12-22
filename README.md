@@ -5,6 +5,6 @@ Answer the questions of Claude Code sessions running on your own machines, from 
 Early work, nothing to install yet.
 
 - [FORMAT.md](FORMAT.md): the questions file each session keeps, and the answers.
-- `helper/`: what runs on each machine. For now, the reader and checker of the questions file: `python3 helper/questions.py QUESTION_TO_AUTHOR.md`.
+- `helper/`: what runs on each machine. One Python file: `python3 helper/pocket_decisions.py` lists its commands. In progress.
 
-Tests: `python3 helper/test_questions.py`.
+Tests: `python3 -m unittest discover helper`.
