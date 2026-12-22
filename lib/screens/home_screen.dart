@@ -252,7 +252,7 @@ class _ProjectCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      p.topic == null ? p.name : '${p.name}: ${p.topic}',
+                      [decisions.nameOf(entry), ?p.topic].join(': '),
                       style: theme.textTheme.titleMedium,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,

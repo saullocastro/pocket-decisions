@@ -165,6 +165,62 @@ Future<bool> eraseUnreadable(BuildContext context) async {
   }
 }
 
+/// Asks for the author's own name for a project. [usual] is what it is
+/// called without one.
+Future<void> renameProject(BuildContext context, String machine, String folder, String usual) async {
+  final decisions = DecisionsScope.read(context);
+  final name = await showDialog<String>(
+    context: context,
+    builder: (_) => _NameDialog(name: decisions.ownName(machine, folder) ?? '', usual: usual),
+  );
+  if (name == null) return;
+  try {
+    await decisions.rename(machine, folder, name);
+  } catch (e) {
+    if (context.mounted) snack(context, 'Could not save the name: $e');
+  }
+}
+
+class _NameDialog extends StatefulWidget {
+  const _NameDialog({required this.name, required this.usual});
+
+  final String name, usual;
+
+  @override
+  State<_NameDialog> createState() => _NameDialogState();
+}
+
+class _NameDialogState extends State<_NameDialog> {
+  late final _name = TextEditingController(text: widget.name);
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Name of this project'),
+        content: TextField(
+          controller: _name,
+          autofocus: true,
+          maxLength: 80,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: InputDecoration(
+            hintText: widget.usual,
+            helperText: 'Only on this phone. Leave it empty for the usual name.',
+            helperMaxLines: 3,
+          ),
+          onSubmitted: (v) => Navigator.pop(context, v),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(context, _name.text), child: const Text('Save')),
+        ],
+      );
+}
+
 /// Shows a machine's host key; the author says whether it is the right one.
 Future<bool> trustHost(BuildContext context, UnknownHost e) async {
   final decisions = DecisionsScope.read(context);

@@ -87,7 +87,7 @@ class _PromptsScreenState extends State<PromptsScreen> {
                   children: [
                     Padding(
                       padding: const EdgeInsets.fromLTRB(4, 0, 4, 12),
-                      child: Text('The line is typed into the session of ${widget.entry.project.name} as if you wrote it, '
+                      child: Text('The line is typed into the session of ${DecisionsScope.of(context).nameOf(widget.entry)} as if you wrote it, '
                           'once Claude is idle. With it, Claude gets the full prompt and the layout of the questions file.'),
                     ),
                     for (final p in prompts)

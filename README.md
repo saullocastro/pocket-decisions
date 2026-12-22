@@ -30,6 +30,8 @@ So whoever holds the app's key can instruct your Claude sessions as you.
 
 You choose which folders are projects, by browsing the machine from the app. In all others the helper stays silent. Each project shows whether its questions file is fine, missing, in an older layout or has mistakes, and for each there is a standard prompt you can send to its session, such as to convert the file. Nothing is converted before you say so.
 
+A project is called what its questions file or its folder says, or what you rename it to; your names stay on the phone. If Claude runs in a folder you didn't choose, the app says so and offers to add it. A session that was open before the helper was installed shows up once you type any message in it.
+
 ## The helper by hand
 
 Needs Python 3.6 or later. The first of these shows the change to Claude Code's settings, the second makes it:
@@ -41,7 +43,7 @@ python3 pocket_decisions.py install --allow --yes
 ~/.pocket-decisions/bin/pocket-decisions add ~/path/to/project
 ```
 
-`--allow` also lets Claude read your answers and close questions without asking you. Without it, Claude asks before reading your first answer. `uninstall` takes it all out again. What it knows is in `~/.pocket-decisions`.
+`--allow` also lets Claude read your answers and close questions without asking you. Without it, Claude asks before reading your first answer. To renew the helper, fetch it and run `install` again; sessions may stay open. `uninstall` takes it all out again. What it knows is in `~/.pocket-decisions`.
 
 ## Building
 

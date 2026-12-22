@@ -313,17 +313,23 @@ def chosen():
     return load(os.path.join(HOME, "folders.json"), [])
 
 
+def unfit(folder):
+    """Why this folder can't be a project, if so."""
+    if not os.path.isdir(folder):
+        return "There is no folder %s." % folder
+    # They would take in every other project.
+    if (os.path.realpath(os.path.expanduser("~")) + "/").startswith(folder.rstrip("/") + "/"):
+        return "%s is no project: choose a folder inside it." % folder
+    if not folder.isprintable():
+        return "The folder's name has characters that can't be shown."
+    return None
+
+
 def choose(path, on=True):
     folder = os.path.realpath(path)
     list_path = os.path.join(HOME, "folders.json")
-    if on:
-        if not os.path.isdir(folder):
-            raise Trouble("There is no folder %s." % path)
-        # They would take in every other project.
-        if (os.path.realpath(os.path.expanduser("~")) + "/").startswith(folder.rstrip("/") + "/"):
-            raise Trouble("%s is no project: choose a folder inside it." % path)
-        if not folder.isprintable():
-            raise Trouble("The folder's name has characters that can't be shown.")
+    if on and unfit(folder):
+        raise Trouble(unfit(folder))
     with Lock(list_path):
         old = chosen()
         new = sorted(set(old) | {folder}) if on else [f for f in old if f not in (folder, path)]
@@ -656,22 +662,72 @@ def background(claude):
 
 
 OTHERS = "the session that asked %s, and the one here has work of its own; a session that you start or resume here is told"
+SILENT = "Claude runs here, but was open before the helper was there: type any message in it, and it is told"
 AGENT_VIEW = ("this session is in Claude Code's agent view (the left arrow key opens it), where a pane can show any session; mention your answers there, "
               "or start Claude again in the pane")
+
+
+def notes_folder():
+    """Where Claude Code keeps a note of each session, by its process."""
+    return os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "sessions")
 
 
 def parked(claude):
     """Whether the terminal of this Claude was given to the agent view, and may
     show any session, as Claude Code notes for itself. None without a note, as
     of an older version. When it can't be read, better not to type."""
-    folder = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
     try:
-        with open(os.path.join(folder, "sessions", "%d.json" % claude), encoding="utf-8") as f:
+        with open(os.path.join(notes_folder(), "%d.json" % claude), encoding="utf-8") as f:
             return bool(json.load(f).get("parkedJobId"))
     except FileNotFoundError:
         return None
     except (OSError, ValueError, AttributeError):  # or it is being written
         raise Trouble("can't tell whether this session is in Claude Code's agent view; mention your answers there")
+
+
+def unheard():
+    """The folders of the sessions in a terminal of this machine that Claude
+    Code notes for itself, but of which no hook told anything: they were
+    there before the helper, and nothing happened in them since."""
+    folder = notes_folder()
+    known = [(s.get("pid"), s.get("pid_start")) for s in everyone() if s.get("host") == socket.gethostname()]
+    found = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return found
+    for name in names:
+        if not re.fullmatch(r"[0-9]+\.json", name):
+            continue
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                note = json.load(f)
+            pid, start, path = int(name[:-5]), note.get("procStart"), note.get("cwd")
+            # In a home that machines share, it may be of another one.
+            if (start and process_start(pid) == str(start) and (pid, str(start)) not in known and note.get("kind", "interactive") == "interactive"
+                    and not note.get("parkedJobId") and isinstance(path, str) and os.path.isabs(path)):
+                found.append(os.path.realpath(path))
+        except (OSError, ValueError, AttributeError):
+            pass  # of another version, or being written
+    return found
+
+
+def goes_on(session, other):
+    """Whether this one goes on, in the background, with the conversation of
+    another that went to the agent view."""
+    if not session.get("background"):
+        return False
+    said = []
+    for s, name in ((session, "jobId"), (other, "parkedJobId")):
+        try:
+            with open(os.path.join(notes_folder(), "%d.json" % s["pid"]), encoding="utf-8") as f:
+                said.append(s.get("host") == socket.gethostname() and json.load(f).get(name))
+        except (OSError, ValueError, AttributeError, KeyError, TypeError):
+            pass
+    if len(said) == 2 and all(said):
+        return said[0] == said[1]
+    # An older version doesn't say. Not one with work of its own, then.
+    return bool(session.get("forked")) or session.get("introduced") != "other"
 
 
 def in_view(session):
@@ -726,7 +782,7 @@ def update_session(data, **changes):
                 if before:
                     new["file"] = max(before, key=lambda s: s.get("since", ""))["file"]
             new.setdefault("state", "working")
-        if new.get("state") != old.get("state"):
+        if (new.get("state"), new.get("pid")) != (old.get("state"), old.get("pid")):
             new["since"] = now()
         if new != old:
             save(path, new)
@@ -749,9 +805,8 @@ def claim(session, project, starting=False, writing=False):
             pass
         elif alive(other) and file_of(other) == project.file:
             left = other.get("state") == "moved" or in_view(other)
-            goes_on = session.get("background") and (session.get("forked") or session.get("introduced") != "other")
             makes_way = other.get("background") and not session.get("background") and other.get("state") != "working"
-            if not (left and (starting or goes_on) or makes_way and starting):
+            if not (left and (starting or goes_on(session, other)) or makes_way and starting):
                 return False
         elif session.get("introduced") == "other" and not (starting or writing) and os.path.lexists(project.file):
             return False
@@ -879,7 +934,8 @@ def on_start(data):
         return  # may be one that is kept ready, with nothing to do yet
     # Compacting may happen in the middle of a turn.
     before = load(session_path(data["session_id"])) or {}
-    session = update_session(data, introduced=False, **({} if source == "compact" else {"state": "idle"}),
+    # What has work of its own is not to be taken for a new one meanwhile.
+    session = update_session(data, introduced=before.get("introduced") == "other" and "other", **({} if source == "compact" else {"state": "idle"}),
                              **({"forked": True} if source == "fork" else {}))
     if source == "fork" and not before:
         # After /branch it is a new session, with the work of the one before.
@@ -1337,14 +1393,14 @@ def watched(session):
     return False
 
 
-def summary(folder, project, sessions):
+def summary(folder, project, sessions, silent=False):
     info, exists = project.info(), os.path.lexists(project.file)
     there = [s for s in sessions if alive(s)]
     # Those that are told of answers: see claim().
     owner = [s for s in there if s["id"] == info.get("owner")]
     running = [s for s in owner or there if s.get("state") != "moved" and (owner or s.get("introduced") != "other" or not exists)]
     result = {"key": project.key, "folder": folder, "file": project.file, "name": os.path.basename(folder), "status": "missing", "prompt": "start",
-              "questions": [], "recent": [], "problems": [], "asks": [], "trouble": None, "session": None}
+              "questions": [], "recent": [], "problems": [], "asks": [], "trouble": None, "session": None, "silent": silent and not running}
     if sessions:
         s = max(running or there or sessions, key=lambda s: (s["id"] == info.get("owner"), s.get("since", "")))
         place = load(session_path(s["id"], ".where"), {})
@@ -1369,7 +1425,7 @@ def summary(folder, project, sessions):
             if not running:
                 result["trouble"] = (AGENT_VIEW if any(s.get("state") == "moved" for s in there)
                                      else OTHERS % ("looks after another file now" if alive(load(session_path(info.get("owner") or ""))) else "isn't running") if there
-                                     else "no session is running here; the next one is told")
+                                     else SILENT if silent else "no session is running here; the next one is told")
             elif not watched(s) and not result["trouble"]:
                 result["trouble"] = "nothing types into this session at the moment; that starts again after its next turn"
         recent = [dict({k: a[k] for k in ("id", "question", "title", "reply", "note")}, **a["closed"]) for a in everything if a["closed"]]
@@ -1386,8 +1442,13 @@ def overview(_):
     sessions = {}
     for s in everyone():
         sessions.setdefault(file_of(s), []).append(s)
-    found = [summary(folder, p, sessions.get(p.file, [])) for folder in chosen() for p in projects_in(folder)]
-    return {"host": socket.gethostname(), "time": now(), "projects": found}
+    silent = unheard()
+    here = [folder_of(d) for d in silent]
+    found = [summary(folder, p, sessions.get(p.file, []), folder in here) for folder in chosen() for p in projects_in(folder)]
+    # Where Claude runs, but in none of the projects.
+    places = {os.path.realpath(s["dir"]) for s in everyone() if alive(s)} | set(silent)
+    elsewhere = sorted(d for d in places if not folder_of(d) and not unfit(d))
+    return {"host": socket.gethostname(), "time": now(), "projects": found, "elsewhere": elsewhere}
 
 
 def browse(request):
@@ -1396,7 +1457,7 @@ def browse(request):
     if not isinstance(path, str) or not os.path.isabs(path) or "\0" in path:
         return {"error": "not a valid folder"}
     path = os.path.realpath(path)
-    known, live = chosen(), [os.path.realpath(s["dir"]) for s in everyone() if alive(s)]
+    known, live = chosen(), [os.path.realpath(s["dir"]) for s in everyone() if alive(s)] + unheard()
     with os.scandir(path) as entries:
         found = sorted(((e.name, e.is_symlink()) for e in entries if not e.name.startswith(".") and e.name.isprintable() and (e.is_symlink() or e.is_dir(follow_symlinks=False))), key=lambda e: e[0].lower())
     # A look inside each may take long, as with the home folders of a cluster.
@@ -1673,8 +1734,11 @@ def install(yes, on=True, allow=False):
     except (ValueError, AttributeError, TypeError):
         sys.exit("%s is not laid out as expected; nothing changed." % path)
     text = json.dumps(new, ensure_ascii=False, indent=2) + "\n"
+    source = read(os.path.abspath(__file__))
     if new == settings:
         say("%s needs no change." % path)
+        if on and not yes and (read(SELF) or "").split("\n", 1)[1:] != source.split("\n", 1)[1:]:
+            say("The helper itself is of another version. To replace it with this one, run this again with --yes.")
     else:
         say("The change to %s:\n" % path)
         say("".join(difflib.unified_diff((old or "").splitlines(True), text.splitlines(True), "now", "then")))
@@ -1682,13 +1746,14 @@ def install(yes, on=True, allow=False):
             say("Nothing changed yet. To do it, run this again with --yes.")
             return
     if on and yes:
-        source = read(os.path.abspath(__file__))
         python = next((p for p in ("/usr/bin/python3", sys.executable) if os.path.exists(p) and subprocess.run(
             [p, "-c", "import sys; sys.exit(sys.version_info < (3, 6))"], stderr=subprocess.DEVNULL).returncode == 0), sys.executable)
         replace(SELF, "#!%s -I\n" % python + source.split("\n", 1)[1])
         os.chmod(SELF, 0o700)
         if not os.path.islink(ANSWERS):
             os.symlink(os.path.basename(SELF), ANSWERS)
+        if new == settings:
+            say("The helper is up to date now.")
     if new != settings:
         if old is not None:
             replace(os.path.join(HOME, "settings-before", "%s-%d.json" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid())), old)

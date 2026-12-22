@@ -15,6 +15,7 @@ import 'question_screen.dart';
 /// What the session of a project is doing, in words.
 String stateOf(Project p) {
   final s = p.session;
+  if (p.silent) return 'Claude runs here, not heard from yet';
   if (s == null || !s.running) return 'no session running';
   return s.working ? 'Claude is working' : 'Claude is idle';
 }
@@ -42,14 +43,14 @@ Future<void> showPlace(BuildContext context, Entry e) {
       child: ListView(
         shrinkWrap: true,
         children: [
-          ListTile(title: Text(p.name, style: Theme.of(context).textTheme.titleLarge), subtitle: Text(stateOf(p))),
+          ListTile(title: Text(DecisionsScope.read(context).nameOf(e), style: Theme.of(context).textTheme.titleLarge), subtitle: Text(stateOf(p))),
           row(Icons.dns_outlined, 'Machine', e.machine.address),
           if (s?.host != null && s!.host != e.machine.hostname) row(Icons.computer, 'Its own name', s.host),
           row(Icons.folder_outlined, 'Folder', s?.dir ?? p.folder),
           row(Icons.view_quilt_outlined, 'zellij session', s?.zellij),
           row(Icons.tab, 'zellij tab', s?.tab),
           row(Icons.description_outlined, 'Questions file', p.file),
-          if (s == null)
+          if (s == null && !p.silent)
             const ListTile(
               leading: Icon(Icons.info_outline),
               title: Text('No Claude session was seen in this folder since the helper was installed.'),
@@ -93,7 +94,7 @@ class ProjectScreen extends StatelessWidget {
         );
     return Scaffold(
       appBar: AppBar(
-        title: Text(p.name),
+        title: Text(decisions.nameOf(e)),
         actions: [
           IconButton(
             tooltip: 'Where it runs',
@@ -104,6 +105,7 @@ class ProjectScreen extends StatelessWidget {
             onSelected: (f) => f(),
             itemBuilder: (_) => [
               PopupMenuItem(value: () => _prompts(context, e, null), child: const Text('Send a prompt')),
+              PopupMenuItem(value: () => renameProject(context, machine, p.folder, p.name), child: const Text('Rename')),
               PopupMenuItem(value: () => _remove(context, e), child: const Text('Remove from the list')),
             ],
           ),
@@ -131,7 +133,15 @@ class ProjectScreen extends StatelessWidget {
               ),
             ),
             MachineNotice(e.machine),
-            if (p.trouble != null) Notice(text: 'On ${e.machine.title}: ${p.trouble}', icon: Icons.hourglass_empty),
+            if (p.silent)
+              const Notice(
+                text: 'Claude runs here, but was already open when the helper was installed. Type any message in it, such as '
+                    '"hello", and it shows up. If it doesn\'t, close it when it is idle, and continue it with "claude -c".',
+                icon: Icons.hearing_disabled_outlined,
+              )
+            else if (p.trouble != null)
+              Notice(text: 'On ${e.machine.title}: ${p.trouble}', icon: Icons.hourglass_empty),
+            if (p.session == null && !p.silent) _elsewhere(context, e),
             _status(context, e, asked),
             for (final s in decisions.strays(e))
               Notice(
@@ -176,6 +186,35 @@ class ProjectScreen extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// The session may run in another folder than the one that was chosen.
+  Widget _elsewhere(BuildContext context, Entry e) {
+    final folders = DecisionsScope.of(context).state(e.machine.id).overview?.elsewhere ?? const [];
+    if (folders.isEmpty) return const SizedBox.shrink();
+    final few = folders.take(3).toList();
+    return Notice(
+      icon: Icons.folder_outlined,
+      text: [
+        'Claude doesn\'t run here, but it does in ${folders.length == 1 ? 'a folder' : 'folders'} that you didn\'t choose:',
+        for (final f in few) '• $f',
+        if (folders.length > 3) 'and ${folders.length - 3} more, see "Choose projects"',
+      ].join('\n'),
+      actions: [
+        for (final f in few) TextButton(onPressed: () => _add(context, e, f), child: Text('Add ${f.split('/').last}')),
+      ],
+    );
+  }
+
+  Future<void> _add(BuildContext context, Entry e, String folder) async {
+    final decisions = DecisionsScope.read(context);
+    try {
+      await decisions.choose(e.machine, folder, true);
+      if (context.mounted) snack(context, 'Added to your projects');
+      await decisions.sync(e.machine.id);
+    } on LinkError catch (error) {
+      if (context.mounted) snack(context, error.message);
+    }
   }
 
   Widget _status(BuildContext context, Entry e, List<Pending> asked) {
@@ -247,7 +286,7 @@ class ProjectScreen extends StatelessWidget {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Remove ${e.project.name}?'),
+        title: Text('Remove ${decisions.nameOf(e)}?'),
         content: const Text('The helper leaves this folder alone from then on. No file is changed, and you can add it again.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -256,16 +295,12 @@ class ProjectScreen extends StatelessWidget {
       ),
     );
     if (ok != true) return;
-    final link = decisions.open(e.machine);
     try {
-      final reply = await link.request({'op': 'remove', 'path': e.project.folder});
-      if (reply['error'] != null) throw LinkError('${reply['error']}');
+      await decisions.choose(e.machine, e.project.folder, false);
       if (context.mounted) Navigator.pop(context);
       await decisions.sync(e.machine.id);
     } on LinkError catch (error) {
       if (context.mounted) snack(context, error.message);
-    } finally {
-      link.close();
     }
   }
 }

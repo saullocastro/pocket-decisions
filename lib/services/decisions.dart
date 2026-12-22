@@ -50,6 +50,7 @@ class Decisions extends ChangeNotifier {
   List<Machine> machines = [];
   List<Pending> outbox = [];
   Map<String, Draft> _drafts = {};
+  Map<String, Map<String, String>> _names = {};
   bool loaded = false;
   bool _disposed = false;
   Timer? _draftTimer, _late;
@@ -72,10 +73,11 @@ class Decisions extends ChangeNotifier {
 
   Future<void> load() async {
     // All or nothing: saving what was read halfway would lose the rest.
-    final (m, o, d) = (await Store.machines(), await Store.outbox(), await Store.drafts());
+    final (m, o, d, n) = (await Store.machines(), await Store.outbox(), await Store.drafts(), await Store.names());
     machines = m;
     outbox = o;
     _drafts = d;
+    _names = n;
     for (final m in machines) {
       final saved = await Store.overview(m.id);
       if (saved == null) continue;
@@ -102,8 +104,19 @@ class Decisions extends ChangeNotifier {
               e.project.questions.where((q) => (n == null || q.needed == n) && needsAuthor(e, q)).length;
           var c = count(b, Needed.blocking).compareTo(count(a, Needed.blocking));
           if (c == 0) c = count(b).compareTo(count(a));
-          return c != 0 ? c : a.project.name.toLowerCase().compareTo(b.project.name.toLowerCase());
+          return c != 0 ? c : nameOf(a).toLowerCase().compareTo(nameOf(b).toLowerCase());
         });
+
+  /// The author's own name for a folder, if there is one.
+  String? ownName(String machine, String folder) => _names[machine]?[folder];
+
+  /// What a folder is called without a name of the author's own.
+  String usualName(String machine, String folder) =>
+      state(machine).overview?.projects.where((p) => p.folder == folder).firstOrNull?.name ?? folder.split('/').last;
+
+  /// What a project is called: the author's own name for it, or else the one
+  /// in its questions file, or its folder's.
+  String nameOf(Entry e) => ownName(e.machine.id, e.project.folder) ?? e.project.name;
 
   /// The project as it is now, or null once it is gone.
   Entry? find(String machine, String project) {
@@ -251,6 +264,27 @@ class Decisions extends ChangeNotifier {
     }
   }
 
+  /// Names a folder on this phone; without a [name] it has its usual one.
+  Future<void> rename(String machine, String folder, String name) async {
+    _mustBeLoaded();
+    final next = {for (final e in _names.entries) e.key: {...e.value}}, own = next.putIfAbsent(machine, () => {});
+    name.trim().isEmpty ? own.remove(folder) : own[folder] = name.trim();
+    _names = next;
+    _changed();
+    await Store.saveNames(next);
+  }
+
+  /// Adds a folder to the projects of a machine, or removes it.
+  Future<void> choose(Machine m, String folder, bool on) async {
+    final link = _link(m);
+    try {
+      final reply = await link.request({'op': on ? 'add' : 'remove', 'path': folder});
+      if (reply['error'] != null) throw LinkError('${reply['error']}');
+    } finally {
+      link.close();
+    }
+  }
+
   Future<void> saveMachine(Machine m) async {
     _mustBeLoaded();
     final known = machines.any((o) => o.id == m.id);
@@ -277,10 +311,12 @@ class Decisions extends ChangeNotifier {
     _links[m.id]?.link.close();
     outbox = [...outbox.where((p) => p.machine != m.id)];
     _drafts.removeWhere((k, _) => k.startsWith('${m.id}/'));
+    _names = {..._names}..remove(m.id);
     _states.remove(m.id);
     _changed();
     await _saveOutbox();
     await saveDrafts();
+    await Store.saveNames(_names);
     await Store.saveOverview(m.id, null);
   }
 
