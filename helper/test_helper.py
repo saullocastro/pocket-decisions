@@ -1,4 +1,4 @@
-import json, os, re, shutil, subprocess, sys, tempfile, unittest
+import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELPER = os.path.join(HERE, "pocket_decisions.py")
@@ -75,6 +75,9 @@ class Helper(unittest.TestCase):
 
     def test_answers_that_make_no_sense_are_refused(self):
         good = self.answer()
+        os.mkdir(self.home + "/planted")
+        self.write(json.dumps({"file": self.file}), self.home + "/planted/info.json")
+        self.assertIn("error", self.app(**dict(good, project="../../planted")))
         for change in ({"id": "../../x"}, {"id": "a"}, {"reply": "choose"}, {"reply": "custom", "note": "  "}, {"note": "x" * 6001},
                        {"note": 5}, {"project": "../../etc"}, {"project": "0" * 12}):
             self.assertIn("error", self.app(**dict(good, **change)), change)
@@ -129,6 +132,16 @@ class Helper(unittest.TestCase):
         self.assertEqual(self.hook("stop")["decision"], "block")
         self.assertEqual(self.hook("stop"), {})
 
+    def test_the_layout_is_explained_once(self):
+        def said(name, session, **data):
+            return "One decision per question".lower() in json.dumps(self.hook(name, session=session, **data)).lower()
+        self.assertEqual([said("start", "s1"), said("prompt", "s1"), said("start", "s1", source="compact")], [True, False, True])
+        self.hook("end")
+        # One that was running when the hooks were added.
+        self.assertEqual([said("prompt", "s4"), said("prompt", "s4")], [True, False])
+        self.hook("end", session="s4"); self.write("# Questions\n\n1. Which?\n")
+        self.assertEqual([said("stop", "s5"), said("prompt", "s5")], [True, False])
+
     def test_two_sessions_in_one_folder(self):
         topic = os.path.join(self.project, "QUESTION_TO_AUTHOR.paper.md")
         self.write(EXAMPLE.replace("data pipeline", "paper"), topic)
@@ -148,15 +161,110 @@ class Helper(unittest.TestCase):
         self.assertIn("Nothing changed yet", self.run_("install")[1])
         self.assertEqual(json.loads(self.read(settings)), before)
         self.run_("install", "--yes"); once = self.read(settings)
-        self.assertIn("mine.sh", once); self.assertIn("asyncRewake", once)
+        self.assertIn("mine.sh", once)
+        waits = [h for e in json.loads(once)["hooks"].values() for g in e for h in g["hooks"] if h["command"].endswith("hook wait")]
+        self.assertEqual([(h["async"], h["timeout"] > 86400) for h in waits], [(True, True)] * 2)
+        self.assertIn("hook wait", once)
         self.assertIn("needs no change", self.run_("install", "--yes")[1])
         self.assertEqual(self.read(settings), once)
         installed = self.home + "/.pocket-decisions/bin/pocket-decisions"
         self.assertEqual(subprocess.run([installed, "check"], cwd=self.project, env=self.env, stdout=subprocess.PIPE).returncode, 0)
+        self.assertNotIn("permissions", json.loads(once))
+        self.run_("install", "--allow", "--yes")
+        self.assertEqual(json.loads(self.read(settings))["permissions"], {"allow": ['Bash("%s" *)' % installed]})
         self.run_("uninstall", "--yes")
         self.assertEqual(json.loads(self.read(settings)), before)
+        # For one project only.
+        self.assertIn("No folder", self.run_("install", "--only", "nowhere", "--yes")[2])
+        self.run_("install", "--only", ".", "--yes")
+        self.assertEqual(json.loads(self.read(settings)), before)
+        self.assertIn("hook wait", self.read(self.project + "/.claude/settings.local.json"))
+        self.run_("uninstall", "--only", ".", "--yes")
+        self.assertEqual(json.loads(self.read(self.project + "/.claude/settings.local.json")), {})
         self.write("{ // a comment\n}", settings)
         self.assertIn("nothing changed", self.run_("install", "--yes")[2])
+
+
+ZELLIJ = r"""#!%s
+import os, sys
+home = os.environ["HOME"]; args = sys.argv[4:]
+def file(name, text=None, mode="w"):
+    if text is not None:
+        with open(home + "/" + name, mode) as f: f.write(text)
+    elif os.path.exists(home + "/" + name): return open(home + "/" + name).read()
+    return ""
+assert sys.argv[1:4] == ["--session", "main", "action"] and args[args.index("--pane-id") + 1] == "7"
+rule = "\x1b[38;5;244m\x1b[22m" + "\u2500" * 44
+if args[0] == "dump-screen":
+    # Wrapped at 40 columns, with a suggestion in faint.
+    text = file("prompt")
+    lines = [text[i:i + 40] for i in range(0, len(text), 40)] or ["\x1b[2msuggestion\x1b[22m"]
+    if file("dialog"): lines = ["1. Yes", "2. No"]
+    print("\n".join(["\u25cf Done.", rule, "\x1b[m\u276f\xa0" + lines[0]] + ["  " + l for l in lines[1:]] + [rule, "  mode"]) if not file("dialog") else "\n".join([rule, " Do it?", " \u276f 1. Yes", "   2. No"]))
+elif args[0] == "paste": file("prompt", file("intrude") + args[-1], "a")
+elif args[0] == "send-keys": file("sent", file("prompt") + "\n", "a"); file("prompt", "")
+""" % sys.executable
+
+
+class Typing(Helper):
+    """The part that types into a session, with a stand-in for zellij."""
+
+    def setUp(self):
+        super().setUp()
+        os.mkdir(self.home + "/bin")
+        self.script("bin/zellij", ZELLIJ)
+        # Called claude, as what runs the hooks must be.
+        self.script("claude", '#!/bin/sh\nfor h in start wait; do "%s" "%s" hook $h < "$HOME/input"; done\ntrue\n' % (sys.executable, HELPER))
+        self.put("input", json.dumps({"session_id": "s1", "cwd": self.project, "hook_event_name": "SessionStart"}))
+        self.env.update(PATH=self.home + "/bin:" + self.env["PATH"], ZELLIJ_SESSION_NAME="main", ZELLIJ_PANE_ID="7",
+                        POCKET_DECISIONS_PAUSE="0.05", PYTHONIOENCODING="utf-8")
+
+    def script(self, name, text): self.put(name, text); os.chmod(self.home + "/" + name, 0o700)
+    def put(self, name, text): self.write(text, self.home + "/" + name)
+    def got(self, name): return self.read(self.home + "/" + name) if os.path.exists(self.home + "/" + name) else ""
+    def begin(self):
+        p = subprocess.Popen([self.home + "/claude"], env=self.env, cwd=self.project, stdout=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: (os.killpg(p.pid, 9), p.wait()))
+        self.until(lambda: os.path.exists(self.home + "/.pocket-decisions/sessions/s1.watcher"))
+    def until(self, done, limit=10):
+        end = time.time() + limit
+        while not done():
+            self.assertLess(time.time(), end, "waited too long")
+            time.sleep(0.05)
+    def stands(self): a = self.listed()["questions"][0]["answer"]; return a["typed"], a["delivered"]
+
+    def test_typed_once_and_read(self):
+        self.begin(); self.app(**self.answer(note="only for 2025"))
+        self.until(lambda: self.got("sent")); time.sleep(0.5)
+        self.assertTrue(self.got("sent").startswith("I answered Q12 in Pocket Decisions."), self.got("sent"))
+        self.assertEqual(self.got("sent").count("\n"), 1)
+        self.assertEqual(self.stands(), (True, False))
+        self.assertIn("> only for 2025", self.run_("answers")[1])
+        self.assertEqual(self.stands(), (True, True))
+
+    def test_waits_for_a_draft_a_dialog_or_a_turn(self):
+        self.begin()
+        self.put("prompt", "half a thought"); self.app(**self.answer()); time.sleep(1)
+        self.assertEqual((self.got("prompt"), self.got("sent"), self.stands()), ("half a thought", "", (False, False)))
+        self.put("dialog", "1"); self.put("prompt", ""); time.sleep(1)
+        self.assertEqual((self.got("prompt"), self.got("sent")), ("", ""))
+        self.put("dialog", "")
+        self.until(lambda: self.got("sent"))
+
+    def test_a_turn_that_never_says_it_ended(self):
+        self.begin(); self.hook("prompt")
+        self.assertEqual(self.listed()["session"]["state"], "working")
+        self.app(**self.answer()); self.until(lambda: self.got("sent"))
+
+    def test_enter_is_not_pressed_on_something_else(self):
+        self.begin(); self.put("intrude", "rm everything "); self.app(**self.answer())
+        self.until(lambda: self.listed()["trouble"]); time.sleep(0.5)
+        self.assertEqual(self.got("sent"), "")
+        self.assertEqual(self.got("prompt").count("I answered"), 1)
+
+
+for name in dir(Helper):  # not all over again
+    if name.startswith("test_"): setattr(Typing, name, None)
 
 
 if __name__ == "__main__":

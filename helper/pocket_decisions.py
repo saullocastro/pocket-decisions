@@ -2,8 +2,10 @@
 """Pocket Decisions, the part that runs on each machine.
 
 It checks the questions file each Claude Code session keeps (FORMAT.md),
-hands them to the app, stores the app's answers and brings those to the
-session that asked. One file, nothing to install but Python 3.6 or later.
+hands them to the app and stores the app's answers. When there is one, it
+types a line into the session, for the author who sent it: what Claude Code's
+hooks say carries no answer or approval from them, and an answer is just that.
+One file, nothing to install but Python 3.6 or later.
 
 What it knows is in ~/.pocket-decisions, never in the project: a cloned
 repository must not be able to bring "answers of the author" with it.
@@ -175,7 +177,7 @@ class Project:
 
     def register(self, **more):
         info = self.info()
-        new = dict(info, file=self.file, **more)
+        new = {k: v for k, v in dict(info, file=self.file, **more).items() if v is not None}
         if new != info:
             save(self.path("info.json"), new)
 
@@ -206,7 +208,8 @@ class Project:
             save(self.path("known.json"), new)
 
     # Answers. Each is a file that never changes; what became of it is noted
-    # beside it: delivered/<id> once Claude was told, closed/<id> at the end.
+    # beside it: typed/<id> when Claude was told to read it, delivered/<id>
+    # when it did, closed/<id> at the end.
 
     def answers(self):
         """The newest answer to each question, oldest first."""
@@ -229,6 +232,7 @@ class Project:
             if self.closed(a["id"]):
                 continue
             q = questions.get(a["question"])
+            a["typed"] = os.path.exists(self.path("typed", a["id"]))
             a["delivered"] = os.path.exists(self.path("delivered", a["id"]))
             a["title"] = q["title"] if q else a.get("title", "")
             a["stands"] = "gone" if q is None else "current" if q["wording"] == a["wording"] else "changed"
@@ -246,14 +250,20 @@ class Project:
         if not self.closed(id):
             save(self.path("closed", id), {"how": how, "what": what, "at": now()})
 
-    def claim(self, id):
-        """Whether it is this process that gets to tell Claude."""
-        os.makedirs(self.path("delivered"), mode=0o700, exist_ok=True)
+    def mark(self, what, id):
+        """Notes it, and whether it is this process that did."""
+        os.makedirs(self.path(what), mode=0o700, exist_ok=True)
         try:
-            os.close(os.open(self.path("delivered", id), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+            os.close(os.open(self.path(what, id), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
             return True
         except FileExistsError:
             return False
+
+    def unmark(self, what, id):
+        try:
+            os.unlink(self.path(what, id))
+        except OSError:
+            pass
 
     def take_out(self, id, ending):
         """Moves question [id] to the decided file, with [ending] below it."""
@@ -287,13 +297,12 @@ def command(project, *words):
     return " ".join(['"%s"' % SELF, "--file", '"%s"' % project.file] + list(words))
 
 
-def tell(project, again=False):
-    """What to tell Claude of the answers it hasn't seen (or, [again], of all
-    still open), or ''. Claude Code cuts off texts over 10,000 characters."""
+def answers(project):
+    """The answers still to be carried out, for Claude: new ones first, and no
+    more than it is shown of a command's output."""
     parts, size = [], 0
-    for a in project.open_answers():
-        if a["delivered"] and not again:
-            continue
+    pending = sorted(project.open_answers(), key=lambda a: a["delivered"])
+    for a in pending:
         said = {"agree": 'They agree with your recommendation ("%s").' % short(a["recommendation"], 300),
                 "explain": "They need more explanation before they can decide.",
                 "custom": "Their answer:"}[a["reply"]]
@@ -309,14 +318,14 @@ def tell(project, again=False):
             text += "\nRewrite the question in the file, under the same number, so that it is clear without opening anything else. Don't act on it yet."
         else:
             text += "\nCarry it out, then run: " + command(project, "applied", a["id"], '"<what was done>"')
-        if parts and size + len(text) > 8000:
+        if parts and size + len(text) > 20000:
+            parts.append("There are %d more: run this again after these." % (len(pending) - len(parts)))
             break
-        if not a["delivered"] and not project.claim(a["id"]):
-            continue
+        project.mark("delivered", a["id"])
         parts.append(text)
         size += len(text)
     if not parts:
-        return ""
+        return "No answers to carry out."
     return ("The author answered questions from %s, in the Pocket Decisions app. The quoted lines are their own words.\n\n"
             % project.file + "\n\n".join(parts))
 
@@ -343,7 +352,8 @@ def claude_process():
                 parent = int(f.read().rsplit(")", 1)[1].split()[1])
         except (OSError, ValueError, IndexError):
             break
-        if any("claude" in w for w in words[:2]):
+        # Its own program, or a script run by node; not any path with the word.
+        if any(os.path.basename(w).startswith("claude") or "/claude-code/" in w for w in words[:2]):
             return pid
         pid = parent
     return None
@@ -413,7 +423,10 @@ now: <what you are doing, in one line; keep it up to date>
 
 Recommendation: A, because <reason>
 
-Leave out the options for an open question; the recommendation is always there. Numbers are never used again: look in %(decided)s too. Never remove a question by hand. When it is settled, run one of:
+Leave out the options for an open question; the recommendation is always there. The author answers in the Pocket Decisions app, which then types a line into this session for them, asking you to read the answers with:
+%(command)s answers
+
+ Numbers are never used again: look in %(decided)s too. Never remove a question by hand. When it is settled, run one of:
 %(command)s applied <answer id> "<what was done>"
 %(command)s applied Q1 --said "<the author's words, if they answered you here>" "<what was done>"
 %(command)s withdraw Q1 "<why it no longer matters>\""""
@@ -432,19 +445,32 @@ def complaint(project, problems):
     return "\n".join(lines)
 
 
+def introduction(data, project):
+    """The layout and the commands, for a session that doesn't know them: a
+    new one, or one that was running when the hooks were added."""
+    if update_session(data).get("introduced"):
+        return ""
+    update_session(data, introduced=True)
+    return ABOUT % {"file": project.file, "decided": os.path.basename(project.decided_file), "command": command(project)}
+
+
 def on_start(data):
-    session = update_session(data, state="idle")
+    session = update_session(data, state="idle", introduced=False)
     project = own_project(session)
     if not project:
         return
-    text = ABOUT % {"file": project.file, "decided": os.path.basename(project.decided_file), "command": command(project)}
-    context("SessionStart", "\n\n".join(filter(None, [text, tell(project, again=True)])))
+    context("SessionStart", introduction(data, project))
+    for a in project.open_answers():
+        # A new session knows nothing of what an earlier one was told.
+        if not a["delivered"] or data.get("source") in ("startup", "clear"):
+            project.unmark("delivered", a["id"])
+            project.unmark("typed", a["id"])
 
 
 def on_prompt(data):
     project = own_project(update_session(data, state="working"))
     if project:
-        context("UserPromptSubmit", tell(project))
+        context("UserPromptSubmit", introduction(data, project))
 
 
 def on_edit(data):
@@ -463,47 +489,135 @@ def on_edit(data):
 def on_stop(data):
     session = update_session(data)
     project = own_project(session)
-    reason = ""
-    if project:
+    if project and not data.get("stop_hook_active"):
         _, questions, problems = project.questions()
         project.remember(questions)
-        reason = tell(project)
-        if not reason and problems and not data.get("stop_hook_active"):
-            # Once for each state of the file, not after every turn.
-            mark = hashlib.sha256(json.dumps(problems).encode()).hexdigest()
-            if project.info().get("told") != mark:
-                project.register(told=mark)
-                reason = complaint(project, problems)
-    if reason:
-        update_session(data, state="working")
-        print(json.dumps({"decision": "block", "reason": reason}))
-    else:
-        update_session(data, state="idle")
+        # Once for each state of the file, not after every turn.
+        mark = hashlib.sha256(json.dumps(problems).encode()).hexdigest()
+        if problems and project.info().get("told") != mark:
+            project.register(told=mark)
+            print(json.dumps({"decision": "block", "reason": "\n\n".join(filter(None, [complaint(project, problems), introduction(data, project)]))}))
+            return
+    update_session(data, state="idle")
+
+
+class LeftThere(Exception):
+    """What was typed is still at the prompt, not sent."""
+
+
+class Pane:
+    """The zellij pane a session runs in."""
+
+    def __init__(self, session):
+        self.session = session
+
+    def action(self, *words):
+        r = subprocess.run(["zellij", "--session", self.session["zellij"], "action"] + list(words), stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+        if r.returncode:
+            raise OSError("zellij action %s: %s" % (words[0], r.stderr.decode("utf-8", "replace").strip()[:200]))
+        return r.stdout.decode("utf-8", "replace")
+
+    def screen(self):
+        return self.action("dump-screen", "--ansi", "--pane-id", self.session["pane"])
+
+    def type(self, text):
+        """Types [text], and Enter once it is what stands at the prompt."""
+        self.action("paste", "--pane-id", self.session["pane"], text)
+        wanted = "".join(text.split())
+        for _ in range(20):
+            time.sleep(0.15)
+            if prompt(self.screen()) == wanted:
+                self.action("send-keys", "--pane-id", self.session["pane"], "Enter")
+                return
+        raise LeftThere("typed into the session, but something else is at the prompt; Enter not pressed")
+
+
+def prompt(screen):
+    """What is written at Claude Code's prompt, without spaces (it wraps at the
+    edge); None when there is no prompt, as while it shows a dialog. The prompt
+    is what is between the last two ruled lines. Faint text is a suggestion."""
+    lines = []
+    for line in screen.splitlines():
+        text, faint = "", False
+        for piece in re.split(r"(\x1b\[[0-9;:]*m)", line):
+            if piece.startswith("\x1b["):
+                codes = piece[2:-1].split(";")
+                if codes[0] in ("38", "48", "58"):
+                    continue
+                for code in codes:
+                    faint = code == "2" or faint and code not in ("", "0", "22")
+            elif not faint:
+                text += piece
+        lines.append(text.strip())
+    rules = [i for i, line in enumerate(lines) if line.startswith("\u2500" * 10)]
+    if len(rules) < 2 or not lines[rules[-2] + 1:rules[-1]] or not lines[rules[-2] + 1].startswith("\u276f"):
+        return None
+    return "".join("".join(lines[rules[-2] + 1:rules[-1]])[1:].split())
+
+
+def new_answers(project):
+    return [a for a in project.open_answers() if not a["typed"] and not a["delivered"]]
+
+
+def announce(session, project):
+    """Has Claude read the new answers, by typing that into its session, if the
+    prompt is empty: not after a draft, nor into a dialog, where Enter would
+    say yes to something."""
+    pane = Pane(session)
+    if prompt(pane.screen()) != "":
+        return
+    new = new_answers(project)
+    names = [a["question"] for a in new]
+    names = ", ".join(names[:-1]) + (" and " if names[:-1] else "") + names[-1]
+    for a in new:
+        project.mark("typed", a["id"])
+    try:
+        pane.type("I answered %s in Pocket Decisions. Read my answers and carry them out: %s" % (names, command(project, "answers")))
+    except LeftThere:
+        raise  # not to be typed again
+    except Exception:
+        for a in new:
+            project.unmark("typed", a["id"])
+        raise
 
 
 def on_wait(data):
-    """Runs in the background after a turn, and wakes Claude (exit code 2)
-    when an answer comes while it is idle."""
+    """Runs in the background from the end of a turn (or the start of the
+    session), and tells Claude of new answers when it is idle."""
     # In a file of its own: the stop hook, running at the same moment, writes
     # the session's.
     mine = session_path(data["session_id"])[:-len(".json")] + ".watcher"
     me = "%d %s" % (os.getpid(), now())
     replace(mine, me)
     pause = float(os.environ.get("POCKET_DECISIONS_PAUSE") or 5)
+    before, still = None, 0
     while True:
         time.sleep(pause)
         session = load(session_path(data["session_id"]), {})
         if read(mine) != me or alive(session) is not True:
             return  # a later turn's took over, or Claude is gone
-        if session.get("state") != "idle":
-            continue
-        project = own_project(session)
-        text = tell(project) if project else ""
-        if text:
-            sys.stderr.write(text + "\n")
-            sys.stderr.flush()
-            update_session(data, state="working")
-            sys.exit(2)
+        if not session.get("zellij") or not session.get("pane"):
+            continue  # nowhere to type; it may be resumed in zellij
+        try:
+            project = own_project(session)
+            if not project or not new_answers(project):
+                before = None
+                continue
+            if session.get("state") != "idle":
+                # A turn the author interrupted doesn't end with a stop hook.
+                # While Claude works, its screen keeps changing.
+                screen = Pane(session).screen()
+                still = still + 1 if screen == before else 0
+                before = screen
+                if still < 4:
+                    continue
+            announce(session, project)
+            project.register(trouble=None)
+        except Exception as e:  # zellij may answer the next time
+            if project.info().get("trouble") != str(e):
+                project.register(trouble=str(e))
+                log("wait", e)
 
 
 def on_end(data):
@@ -514,6 +628,15 @@ def on_end(data):
 HOOKS = {"start": on_start, "prompt": on_prompt, "edit": on_edit, "stop": on_stop, "wait": on_wait, "end": on_end}
 
 
+def log(name, e):
+    try:
+        os.makedirs(HOME, mode=0o700, exist_ok=True)
+        with open(os.path.join(HOME, "errors.log"), "a") as f:
+            f.write("%s hook %s: %s: %s\n" % (now(), name, type(e).__name__, e))
+    except OSError:
+        pass
+
+
 def hook(name):
     # A trouble of ours must not become one of Claude's.
     try:
@@ -521,12 +644,7 @@ def hook(name):
             return  # claude -p and the like: nobody to answer to
         HOOKS[name](json.load(sys.stdin))
     except Exception as e:
-        try:
-            os.makedirs(HOME, mode=0o700, exist_ok=True)
-            with open(os.path.join(HOME, "errors.log"), "a") as f:
-                f.write("%s hook %s: %s: %s\n" % (now(), name, type(e).__name__, e))
-        except OSError:
-            pass
+        log(name, e)
 
 
 # ----------------------------------------------------------------- the app
@@ -570,7 +688,7 @@ def overview(_):
         open_answers = {a["question"]: a for a in project.open_answers(questions)}
         for q in questions:
             a = open_answers.get(q["id"])
-            q["answer"] = a and {k: a[k] for k in ("id", "reply", "note", "at", "delivered", "stands")}
+            q["answer"] = a and {k: a[k] for k in ("id", "reply", "note", "at", "typed", "delivered", "stands")}
             q.pop("line"), q.pop("end")
         recent = []
         for a in project.answers():
@@ -583,7 +701,7 @@ def overview(_):
             "key": project.key, "file": file, "name": head.get("project") or os.path.basename(os.path.dirname(file)),
             "topic": head.get("topic"), "now": head.get("now"),
             "changed": int(os.stat(file).st_mtime) if exists else None,
-            "questions": questions, "problems": [m for _, m in sorted(problems)], "recent": recent[-20:],
+            "trouble": project.info().get("trouble"), "questions": questions, "problems": [m for _, m in sorted(problems)], "recent": recent[-20:],
             "session": {"host": s.get("host"), "dir": s.get("dir"), "zellij": s.get("zellij"), "pane": s.get("pane"),
                         "tab": tab_of(s) if alive(s) else None, "running": alive(s), "state": s.get("state"), "since": s.get("since")},
         })
@@ -703,19 +821,21 @@ def reask(project, id):
 
 # ----------------------------------------------------------------- install
 
-WEEK = 7 * 24 * 3600
+WEEK = 7 * 24 * 3600  # Claude Code ends a hook after 10 minutes otherwise
 ENTRIES = [  # event, matcher, our hook, more
     ("SessionStart", None, "start", {}),
+    ("SessionStart", None, "wait", {"async": True, "timeout": WEEK}),
     ("UserPromptSubmit", None, "prompt", {}),
     ("PostToolUse", "Edit|Write", "edit", {}),
     ("Stop", None, "stop", {"timeout": 60}),
-    ("Stop", None, "wait", {"asyncRewake": True, "timeout": WEEK}),
+    ("Stop", None, "wait", {"async": True, "timeout": WEEK}),
     ("SessionEnd", None, "end", {}),
 ]
 
 
-def with_hooks(settings, install):
-    """The settings with our hooks (again), or without them."""
+def with_hooks(settings, install, allow=False):
+    """The settings with our hooks (again), or without them; [allow] lets
+    Claude run the helper without asking each time."""
     settings = json.loads(json.dumps(settings))
     hooks = settings.get("hooks", {})
     for event in list(hooks):
@@ -733,16 +853,31 @@ def with_hooks(settings, install):
         settings["hooks"] = hooks
     else:
         settings.pop("hooks", None)
+    rule = 'Bash("%s" *)' % SELF
+    allowed = settings.get("permissions", {}).get("allow", [])
+    if install and allow and rule not in allowed:
+        settings.setdefault("permissions", {}).setdefault("allow", []).append(rule)
+    elif not install and rule in allowed:
+        allowed.remove(rule)
+        if not allowed:
+            del settings["permissions"]["allow"]
+        if not settings["permissions"]:
+            del settings["permissions"]
     return settings
 
 
-def install(yes, on=True):
+def install(yes, on=True, allow=False, only=None):
     import difflib
-    path = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json")
+    if only:
+        if not os.path.isdir(only):
+            sys.exit("No folder %s." % only)
+        path = os.path.join(os.path.realpath(only), ".claude", "settings.local.json")
+    else:
+        path = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json")
     old = read(path)
     try:
         settings = json.loads(old) if old and old.strip() else {}
-        new = with_hooks(settings, on)
+        new = with_hooks(settings, on, allow)
     except (ValueError, AttributeError, TypeError):
         sys.exit("%s is not laid out as expected; nothing changed." % path)
     text = json.dumps(new, ensure_ascii=False, indent=2) + "\n"
@@ -761,9 +896,9 @@ def install(yes, on=True):
         os.chmod(SELF, 0o700)
     if new != settings:
         if old is not None:
-            replace(path + ".before-pocket-decisions", old)
+            replace(os.path.join(HOME, "settings-before", "%s-%d.json" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid())), old)
         replace(path, text)
-        print("Done." + (" Sessions already running need a restart to register." if on else " Your answers are still in %s." % HOME))
+        print("Done." + (" Running sessions join in at their next turn." if on else " Your answers are still in %s." % HOME))
 
 
 USAGE = """usage: pocket-decisions [--file FILE] COMMAND
@@ -773,7 +908,12 @@ USAGE = """usage: pocket-decisions [--file FILE] COMMAND
   applied Q1 --said "words" "what"  the same, when they answered in the session
   withdraw Q1 "why"                 close a question that no longer matters
   reask ID                          drop an answer that no longer fits its question
-  install | uninstall [--yes]       Claude Code's hooks (shows the change first)
+  install [--only DIR] [--allow] [--yes]
+                                    add the hooks to Claude Code's settings, for all
+                                    projects or that in DIR; without --yes it only
+                                    shows the change. --allow also lets Claude run
+                                    this helper without asking you
+  uninstall [--only DIR] [--yes]    take all of that out again
   app                               a request from the phone, on stdin"""
 
 
@@ -786,16 +926,23 @@ def main(args):
         i = args.index("--said")
         said = args[i + 1]
         del args[i:i + 2]
+    only = None
+    if name in ("install", "uninstall") and "--only" in args and args.index("--only") + 1 < len(args):
+        i = args.index("--only")
+        only = args[i + 1]
+        del args[i:i + 2]
     if name == "hook" and len(args) == 1 and args[0] in HOOKS:
         hook(args[0])
     elif name == "app" and not args:
         app()
-    elif name in ("install", "uninstall") and args in ([], ["--yes"]):
-        install(bool(args), name == "install")
+    elif name == "install" and set(args) <= {"--yes", "--allow"}:
+        install("--yes" in args, allow="--allow" in args, only=only)
+    elif name == "uninstall" and args in ([], ["--yes"]):
+        install(bool(args), on=False, only=only)
     elif name == "check" and not args:
         check(find_project(file))
     elif name == "answers" and not args:
-        print(tell(find_project(file), again=True) or "No answers to carry out.")
+        print(answers(find_project(file)))
     elif name == "applied" and len(args) == 2:
         applied(find_project(file), args[0], args[1], said)
     elif name == "withdraw" and len(args) == 2:
