@@ -16,6 +16,7 @@ class Helper(unittest.TestCase):
         os.makedirs(self.project)
         self.write(EXAMPLE)
         self.env = {"HOME": self.home, "PATH": os.environ["PATH"], "CLAUDE_PROJECT_DIR": self.project}
+        self.run_("add", self.project)
         self.hook("start")
 
     def write(self, text, path=None):
@@ -24,7 +25,7 @@ class Helper(unittest.TestCase):
         with open(path or self.file, encoding="utf-8") as f: return f.read()
     def run_(self, *args, stdin="", env=None):
         r = subprocess.run([sys.executable, HELPER] + list(args), input=stdin.encode(), stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, cwd=self.project, env=dict(self.env, **(env or {})))
+                           stderr=subprocess.PIPE, cwd=self.project if os.path.isdir(self.project) else self.home, env=dict(self.env, **(env or {})))
         return r.returncode, r.stdout.decode(), r.stderr.decode()
     def hook(self, name, session="s1", env=None, **data):
         code, out, err = self.run_("hook", name, stdin=json.dumps(dict(data, session_id=session, cwd=self.project)), env=env)
@@ -142,7 +143,7 @@ class Helper(unittest.TestCase):
         self.hook("end")
         # One that was running when the hooks were added.
         self.assertEqual([said("prompt", "s4"), said("prompt", "s4")], [True, False])
-        self.hook("end", session="s4"); self.write("# Questions\n\n1. Which?\n")
+        self.hook("end", session="s4"); self.write(EXAMPLE.replace("now:", "then:"))
         self.assertEqual([said("stop", "s5"), said("prompt", "s5")], [True, False])
 
     def test_two_sessions_in_one_folder(self):
@@ -183,16 +184,6 @@ class Helper(unittest.TestCase):
         self.assertEqual(json.loads(self.read(settings))["permissions"], {"allow": ["Bash(%spocket-answers *)" % bin]})
         self.run_("uninstall", "--yes")
         self.assertEqual(json.loads(self.read(settings)), before)
-        # For one project only.
-        self.assertIn("No folder", self.run_("install", "--only", "nowhere", "--yes")[2])
-        subprocess.run(["git", "init", "-q", "."], cwd=self.project, env=self.env)
-        self.run_("install", "--only", ".", "--yes")
-        status = subprocess.run(["git", "status", "--porcelain", "-uall"], cwd=self.project, env=self.env, stdout=subprocess.PIPE).stdout.decode()
-        self.assertNotIn("settings.local", status)
-        self.assertEqual(json.loads(self.read(settings)), before)
-        self.assertIn("hook wait", self.read(self.project + "/.claude/settings.local.json"))
-        self.run_("uninstall", "--only", ".", "--yes")
-        self.assertEqual(json.loads(self.read(self.project + "/.claude/settings.local.json")), {})
         self.write("{ // a comment\n}", settings)
         self.assertIn("nothing changed", self.run_("install", "--yes")[2])
 
@@ -250,7 +241,12 @@ class Files(Helper):
 
     def test_an_answer_that_came_too_late(self):
         a = self.answer(); self.app(**a); self.run_("answers"); self.run_("withdraw", "Q12", "moot")
-        self.assertEqual(self.listed()["recent"][0]["how"], "too-late")
+        self.assertEqual(self.listed()["recent"][0]["how"], "withdrawn")
+        # One that arrives as the question is being closed.
+        self.app(**self.answer(id="late01", reply="custom", note="No, 13"))
+        subprocess.run([sys.executable, "-c", "import sys, pocket_decisions as p; p.Project(sys.argv[1]).take_out('Q13', 'x')", self.file], cwd=HERE, env=self.env, check=True)
+        self.assertIn("closed before the answer came", self.run_("answers")[1])
+        self.assertEqual({a["id"]: a["how"] for a in self.listed()["recent"]}, {"k7f3qa": "withdrawn", "late01": "too-late"})
         self.assertEqual(self.result(dict(a, id="later1")), {"result": "closed"})
 
     def test_a_linked_file(self):
@@ -317,12 +313,12 @@ class Files(Helper):
                            ("digits", lambda f: self.write(EXAMPLE.replace("Q12", "Q" + "1" * 5000).replace("Bridge monitoring", "digits"), f)), ("big", lambda f: self.write("x" * 1000001, f))):
             os.mkdir(self.home + "/" + name); make(self.home + "/%s/QUESTION_TO_AUTHOR.md" % name)
             data = json.dumps({"session_id": name, "cwd": self.home + "/" + name})
-            self.run_("hook", "start", stdin=data, env={"CLAUDE_PROJECT_DIR": self.home + "/" + name})
+            self.run_("add", self.home + "/" + name); self.run_("hook", "start", stdin=data, env={"CLAUDE_PROJECT_DIR": self.home + "/" + name})
         found = {p["name"]: bool(p["problems"]) for p in self.app(op="list")["projects"]}
         self.assertEqual((found.pop("Bridge monitoring"), sorted(found.values())), (False, [True] * len(found))); self.assertGreaterEqual(len(found), 4)
 
     def test_paths_are_quoted(self):
-        folder = self.home + "/a$(touch PWNED) 'b"; os.mkdir(folder); self.write(EXAMPLE, folder + "/QUESTION_TO_AUTHOR.md")
+        folder = self.home + "/a$(touch PWNED) 'b"; os.mkdir(folder); self.write(EXAMPLE, folder + "/QUESTION_TO_AUTHOR.md"); self.run_("add", folder)
         out = self.hook("start", session="s9", env={"CLAUDE_PROJECT_DIR": folder})["hookSpecificOutput"]["additionalContext"]
         line = next(l for l in out.splitlines() if l.endswith(" answers"))
         self.run_("install", "--yes")
@@ -342,6 +338,113 @@ class Files(Helper):
         first, second = self.run_("answers")[1], self.run_("answers")[1]
         self.assertIn("There are 2 more", first)
         for i in range(5): self.assertIn("%d" % i * 6000, first if i < 3 else second)
+
+
+    def test_links_that_lead_outside(self):
+        self.write("# mine\n", self.home + "/.bashrc"); os.mkdir(self.project + "/.git"); self.write("", self.project + "/.git/config")
+        for target in ("../.bashrc", ".git/config", "/etc/passwd"):
+            os.symlink(target, self.decided)
+            self.assertIn("is a link", self.run_("withdraw", "Q12", "moot")[2])
+            self.assertIn("is a link", " ".join(self.listed()["problems"]))
+            os.unlink(self.decided)
+        self.assertEqual((self.read(), self.read(self.home + "/.bashrc"), self.read(self.project + "/.git/config")), (EXAMPLE, "# mine\n", ""))
+        os.unlink(self.file); self.write(EXAMPLE, self.home + "/other.md"); os.symlink("../other.md", self.file)
+        self.assertEqual(self.listed()["questions"], []); self.assertIn("is a link", self.run_("withdraw", "Q12", "moot")[2])
+
+    def test_half_a_character(self):
+        a = self.answer(reply="custom", note="yes \ud83d", id="half01")
+        self.assertEqual([self.result(a), self.result(a)], [{"result": "stored"}] * 2)
+        self.assertEqual(self.listed()["questions"][0]["answer"]["note"], "yes \ufffd"); self.assertIn("yes \ufffd", self.run_("answers")[1])
+
+    def test_what_follows_a_question_is_not_taken_along(self):
+        self.write(EXAMPLE.replace("## Q13:", "## Notes\n\nMine.\n\n## Q13"))
+        self.assertEqual(self.run_("withdraw", "Q12", "moot")[0], 0)
+        self.assertIn("## Notes\n\nMine.\n\n## Q13", self.read()); self.assertNotIn("Notes", self.read(self.decided))
+
+    def test_nothing_to_agree_with(self):
+        self.write(EXAMPLE.replace("- A: Keep 200", "## Options\n\n- A: Keep 200"))
+        self.assertIn("no recommendation", self.app(**self.answer())["error"])
+
+    def test_the_decided_file_is_broken(self):
+        self.write("# Decided questions\n\n```\nnot closed\n", self.decided); self.app(**self.answer())
+        self.assertEqual(len(self.listed()["questions"]), 2); self.assertIn("not closed", self.run_("answers")[2])
+        self.assertIn("not closed", json.dumps(self.hook("edit", tool_input={"file_path": self.file})))
+        self.assertIn("not closed", self.hook("stop")["reason"]); self.hook("stop"); self.assertEqual(self.listed()["session"]["state"], "idle")
+
+    def test_reworded_before_the_request_to_explain_was_read(self):
+        self.app(**self.answer(reply="explain", note="What is a sampling rate?")); self.write(EXAMPLE.replace("4 TB", "5 TB"))
+        self.assertIn("rewrite it again", self.run_("answers")[1])
+        self.assertIsNotNone(self.listed()["questions"][0]["answer"])
+        self.write(EXAMPLE.replace("4 TB", "4 TB, a lot")); self.assertIsNone(self.listed()["questions"][0]["answer"])
+
+    def test_withdrawing_keeps_their_words_and_dropped_answers_stay_dropped(self):
+        self.app(**self.answer(reply="custom", note="Keep it all")); self.run_("answers"); self.run_("reask", "k7f3qa")
+        self.assertIn("answered again", self.run_("applied", "k7f3qa", "x")[2])
+        self.app(**self.answer(id="second", reply="custom", note="Really all")); self.run_("answers"); self.run_("withdraw", "Q12", "moot")
+        self.assertIn("> Really all", self.read(self.decided))
+
+
+class Projects(Helper):
+    """Choosing folders, their status, and the standard prompts."""
+
+    def test_nothing_is_said_or_kept_elsewhere(self):
+        other = self.home + "/other"; os.mkdir(other); mine = EXAMPLE.replace("now:", "then:"); self.write(mine, other + "/QUESTION_TO_AUTHOR.md")
+        env = {"CLAUDE_PROJECT_DIR": other}
+        for name, more in (("start", {}), ("prompt", {}), ("edit", {"tool_input": {"file_path": other + "/QUESTION_TO_AUTHOR.md"}}), ("stop", {})):
+            self.assertEqual(self.hook(name, session="s2", env=env, **more), {}, name)
+        self.assertEqual([p["name"] for p in self.app(op="list")["projects"]], ["Bridge monitoring"])
+        # Chosen while its session runs: from the next prompt on.
+        self.assertEqual(self.app(op="add", path=other + "/")["result"], "chosen")
+        self.assertIn("One decision per question".lower(), json.dumps(self.hook("prompt", session="s2", env=env)).lower())
+        self.assertEqual(len(self.app(op="list")["projects"]), 2)
+        self.assertEqual(self.app(op="remove", path=other)["result"], "removed"); self.assertEqual(self.hook("start", session="s2", env=env), {})
+        self.assertEqual(self.read(other + "/QUESTION_TO_AUTHOR.md"), mine)
+
+    def test_a_session_started_below_the_project(self):
+        os.mkdir(self.project + "/src"); self.hook("end")
+        text = self.hook("start", session="s2", env={"CLAUDE_PROJECT_DIR": self.project + "/src"})["hookSpecificOutput"]["additionalContext"]
+        self.assertIn(self.file, text); self.assertEqual(self.listed()["session"]["dir"], self.project + "/src")
+        self.assertEqual(self.hook("start", session="s3", env={"CLAUDE_PROJECT_DIR": self.project + "2"}), {})
+
+    def test_browsing(self):
+        for d in ("bridge/.git", "Alpha", ".hidden", "zeta"): os.mkdir(self.home + "/" + d)
+        self.write("", self.home + "/file"); os.symlink("zeta", self.home + "/link"); os.symlink("nowhere", self.home + "/dead")
+        home = self.app(op="browse")
+        self.assertEqual([(f["name"], f["chosen"], f["questions"], f["project"]) for f in home["folders"]],
+                         [("Alpha", False, False, False), ("bridge", True, True, True), ("link", False, False, False), ("zeta", False, False, False)])
+        self.assertEqual((home["path"], home["parent"], home["folders"][2]["path"]), (self.home, os.path.dirname(self.home), self.home + "/zeta"))
+        self.assertEqual(self.app(op="browse", path=self.project)["chosen"], True); self.assertIsNone(self.app(op="browse", path="/")["parent"])
+        for path in (".", 5, "/a\0b", self.home + "/none", self.home + "/file"): self.assertIn("error", self.app(op="browse", path=path), path)
+        for path in ("/", self.home, self.home + "/none", self.home + "/file", "bridge", None): self.assertIn("error", self.app(op="add", path=path), path)
+        self.assertEqual(self.run_("projects")[1], self.project + "\n")
+
+    def test_the_status(self):
+        def status(): p = self.listed(); return p["status"], p["prompt"]
+        self.assertEqual(status(), ("ok", None))
+        self.write(EXAMPLE.replace("now:", "then:")); self.assertEqual(status(), ("problems", "mend"))
+        self.write("# Questions\n\n1. Which?\n"); self.assertEqual(status(), ("older", "convert"))
+        # Which is left alone until the author says so.
+        self.assertEqual([self.hook("stop"), self.hook("edit", tool_input={"file_path": self.file})], [{}, {}])
+        os.unlink(self.file); self.assertEqual(status(), ("missing", "start"))
+        os.rename(self.project, self.home + "/gone"); self.assertEqual(status(), ("problems", None))
+
+    def test_sending_a_prompt(self):
+        known = {p["kind"]: p for p in self.app(op="prompts")["prompts"]}
+        self.assertEqual(sorted(known), ["convert", "mend", "start", "update"])
+        a = {"op": "ask", "project": self.listed()["key"], "id": "ask001", "kind": "convert", "at": ""}
+        self.assertEqual([self.result(a), self.result(a)], [{"result": "stored"}] * 2)
+        self.assertEqual([(x["kind"], x["typed"]) for x in self.listed()["asks"]], [("convert", False)])
+        for change in ({"kind": "else"}, {"id": "../x"}, {"project": "0" * 12}, {"kind": 5}): self.assertIn("error", self.app(**dict(a, **change)), change)
+        text = self.hook("prompt", prompt=known["convert"]["line"])["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("One decision per question".lower(), text.lower()); self.assertIn("Keep the meaning of every open question", text); self.assertIn("check", text)
+        self.assertEqual(self.listed()["asks"], []); self.assertEqual(self.result(a), {"result": "stored"}); self.assertEqual(self.listed()["asks"], [])
+
+    def test_a_line_meant_for_another_session(self):
+        lines = ["I answered Q12 and Q13 in Pocket Decisions: read my answers and carry them out."] + [p["line"] for p in self.app(op="prompts")["prompts"]]
+        for line in lines: self.assertEqual(self.hook("prompt", prompt=line)["decision"], "block", line)
+        self.assertEqual(self.hook("prompt", session="x", env={"CLAUDE_PROJECT_DIR": self.home}, prompt=lines[0])["decision"], "block")
+        self.app(**self.answer()); self.assertIn("answers", self.hook("prompt", prompt=lines[0])["hookSpecificOutput"]["additionalContext"])
+        self.assertEqual(self.hook("prompt", prompt="I answered your mail"), {})
 
 
 class Sessions(Helper):
@@ -372,8 +475,63 @@ class Sessions(Helper):
         self.assertTrue(self.listed()["questions"][0]["answer"]["delivered"])
         self.hook("start", source="clear"); self.assertFalse(self.listed()["questions"][0]["answer"]["delivered"])
 
+    def alive(self, name):
+        with open("/proc/self/stat") as f: self.change(name, pid=os.getpid(), pid_start=f.read().rsplit(")", 1)[1].split()[19])
+
+    def background(self, session, **data):
+        """A hook of a session of the agent view."""
+        path = self.home + "/claude-bg"
+        self.write('#!/bin/sh\n"%s" "%s" hook start\ntrue\n' % (sys.executable, HELPER), path); os.chmod(path, 0o700)
+        subprocess.run([path, "--bg-pty-host"], input=json.dumps(dict(data, session_id=session, cwd=self.project, hook_event_name="SessionStart")).encode(),
+                       env=self.env, stdout=subprocess.DEVNULL)
+
+    def test_the_agent_view(self):
+        self.alive("s1"); self.background("spare", source="startup")
+        self.assertFalse(os.path.exists(self.home + "/.pocket-decisions/sessions/spare.json")); self.assertTrue(self.owns("s1"))
+        self.background("fork", source="fork")
+        self.assertTrue(self.owns("fork")); self.assertEqual(self.state("s1"), "moved")
+        self.assertTrue(self.listed()["session"] is not None)
+        # It is this one's pane again once it takes a prompt.
+        self.hook("prompt"); self.assertEqual(self.state("s1"), "working"); self.assertTrue(self.owns("s1"))
+    def state(self, name): return json.loads(self.read(self.home + "/.pocket-decisions/sessions/%s.json" % name))["state"]
+
+    def test_one_in_the_background_makes_way(self):
+        self.background("fork", source="fork"); self.alive("fork"); self.assertTrue(self.owns("fork"))
+        self.assertIn("go in " + self.file, self.hook("start", session="s2")["hookSpecificOutput"]["additionalContext"]); self.assertTrue(self.owns("s2"))
+
+    def test_a_file_of_its_own_after_clear(self):
+        topic = self.project + "/QUESTION_TO_AUTHOR.paper.md"; self.write(EXAMPLE, topic); self.alive("s1")
+        self.hook("edit", tool_input={"file_path": topic}); path = self.home + "/claude"
+        # The same process goes on as another session.
+        self.write('#!/bin/sh\nfor i in 1 2; do "%s" "%s" hook $1 < "$HOME/in$i"; shift; done\n' % (sys.executable, HELPER), path); os.chmod(path, 0o700)
+        for i, (name, more) in enumerate((("a", {"tool_input": {"file_path": topic}}), ("b", {"source": "clear"})), 1):
+            self.write(json.dumps(dict(more, session_id=name, cwd=self.project, hook_event_name="SessionStart" if i == 2 else "")), self.home + "/in%d" % i)
+        self.hook("end"); out = subprocess.run([path, "edit", "start"], env=self.env, stdout=subprocess.PIPE).stdout.decode()
+        self.assertIn("go in " + topic, out); self.assertIn("No session looks after QUESTION_TO_AUTHOR.md", out)
+        # One that is started later is told of it.
+        self.assertIn("QUESTION_TO_AUTHOR.paper.md", self.hook("start", session="c")["hookSpecificOutput"]["additionalContext"])
+
+    def test_editing_the_file_of_another(self):
+        self.alive("s1"); other = self.home + "/other"; os.mkdir(other); self.run_("add", other)
+        env = {"CLAUDE_PROJECT_DIR": other}; self.hook("start", session="s2", env=env)
+        self.hook("edit", session="s2", env=env, tool_input={"file_path": self.file}); self.assertTrue(self.owns("s1"))
+        self.hook("start", session="s3"); self.hook("edit", session="s3", tool_input={"file_path": self.file}); self.assertTrue(self.owns("s1"))
+        self.assertEqual([p["session"]["dir"] for p in self.app(op="list")["projects"]], [self.project, other])
+        for name in ("s1", "s3"): self.hook("end", session=name)
+        self.hook("edit", session="s2", env=env, tool_input={"file_path": self.file}); self.assertFalse(self.owns("s2"))
+
+    def test_no_session_for_an_answer(self):
+        self.app(**self.answer()); self.hook("end"); self.assertIn("no session is running", self.listed()["trouble"])
+
+    def test_old_sessions_are_forgotten(self):
+        folder = self.home + "/.pocket-decisions/sessions/"
+        for name in ("old.json", "old.where", "new.json"): self.write("{}", folder + name)
+        for name in ("old.json", "old.where", "s1.json"): os.utime(folder + name, (time.time() - 40 * 86400,) * 2)
+        self.alive("s1"); os.utime(folder + "s1.json", (1, 1)); self.hook("start", session="s2")
+        self.assertEqual(sorted(os.listdir(folder)), ["new.json", "s1.json", "s2.json"])
+
     def test_not_blocked_twice_in_a_row(self):
-        self.write("# Old\n"); self.assertEqual(self.hook("stop", stop_hook_active=True), {}); self.assertIn("decision", self.hook("stop"))
+        self.write(EXAMPLE.replace("now:", "then:")); self.assertEqual(self.hook("stop", stop_hook_active=True), {}); self.assertIn("decision", self.hook("stop"))
 
 
 ZELLIJ = r"""#!%s
@@ -405,10 +563,11 @@ rule = "\x1b[38;5;244m\x1b[22m" + "\u2500" * 44
 if args[0] == "dump-screen":
     # Wrapped at 40 columns, with a suggestion in faint.
     text = file("prompt")
+    more = text and file("low")  # a low pane shows only the end of it
     lines = [text[i:i + 40] for i in range(0, len(text), 40)] or ["\x1b[2msuggestion\x1b[22m"]
     n = int(file("frame") or 0); file("frame", str(n + 1))
-    footer = "  mode \u00b7 esc to interrupt" if file("busy") else "  mode"
-    print("\n".join([rule, " Do it?", " \u276f 1. Yes", "   2. No"] if file("dialog") else ["\u25cf Done %%d" %% (n if file("moving") else 0), rule, "\x1b[m\u276f\xa0" + lines[0]] + ["  " + l for l in lines[1:]] + [rule, footer]))
+    footer = "  mode \u00b7 esc to interrupt" if file("busy") else file("footer") or "  mode"
+    print("\n".join([rule, " Do it?", " \u276f 1. Yes", "   2. No"] if file("dialog") else ["\u25cf Done %%d" %% (n if file("moving") else 0), "\u2500\u2500\u2500 \u2191 1 more " + "\u2500" * 9 if more else rule, "\x1b[m" + ("  " if more else "\u276f\xa0") + lines[0]] + ["  " + l for l in lines[1:]] + [rule, footer]))
 elif args[0] == "paste": file("prompt", file("intrude") + args[-1], "a")
 elif args[0] == "send-keys": file("sent", file("prompt") + "\n", "a"); file("prompt", "")
 """ % sys.executable
@@ -454,7 +613,7 @@ class Typing(Helper):
     def test_typed_once_and_read(self):
         self.begin(); self.app(**self.answer(note="only for 2025"))
         self.until(lambda: self.stands()[0]); time.sleep(0.5)
-        self.assertTrue(self.got("sent").startswith("I answered Q12 in Pocket Decisions."), self.got("sent"))
+        self.assertTrue(self.got("sent").startswith("I answered Q12 in Pocket Decisions: read"), self.got("sent"))
         self.assertEqual(self.got("sent").count("\n"), 1)
         self.assertEqual((self.stands(), self.got("to"), self.listed()["session"]["tab"]), ((True, False), ";abc123", "Bridge"))
         self.assertIn("> only for 2025", self.run_("answers")[1])
@@ -492,6 +651,7 @@ class Typing(Helper):
             self.assertEqual((self.got("prompt"), self.got("sent")), ("", ""), what)
             if what == "dialog": self.put("busy", "1")
             self.put(what, "")
+        self.put("footer", "  enter to open \u00b7 space to reply"); time.sleep(0.5); self.assertEqual(self.got("sent"), ""); self.put("footer", "")
         self.until(lambda: self.got("sent"))
 
     def test_a_turn_that_never_says_it_ended(self):
@@ -514,6 +674,40 @@ class Typing(Helper):
         self.assertEqual((self.stands(), self.got("prompt").count("I answered")), ((False, False), 1)); self.assertTrue(self.listed()["trouble"])
         self.put("fails", ""); self.until(lambda: self.stands()[0]); self.assertEqual(self.got("sent").count("I answered"), 1)
 
+    def test_a_low_pane(self):
+        self.begin(); self.put("low", "1"); self.app(**self.answer()); self.until(lambda: self.listed()["trouble"]); self.assertEqual(self.got("sent"), "")
+        self.put("low", ""); self.until(lambda: self.got("sent")); self.assertEqual(self.got("sent").count("I answered"), 1)
+
+    def test_why_it_waits(self):
+        self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.put("prompt", "half"); self.app(**self.answer())
+        self.until(lambda: "something is written" in (self.listed()["trouble"] or "")); self.put("dialog", "1")
+        self.until(lambda: "asking something" in (self.listed()["trouble"] or "")); self.put("dialog", ""); self.put("prompt", "")
+        self.until(lambda: self.got("sent")); self.until(lambda: not self.listed()["trouble"])
+
+    def test_our_own_line_left_at_the_prompt(self):
+        self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.app(**self.answer()); self.until(lambda: self.stands()[0])
+        self.put("prompt", self.got("sent").strip()); self.until(lambda: self.got("sent").count("\n") == 2)
+
+    def test_moved_to_the_agent_view(self):
+        self.begin(); path = self.home + "/.pocket-decisions/sessions/s1.json"
+        self.write(json.dumps(dict(json.loads(self.read(path)), state="moved")), path); self.nothing("no session is running")
+
+    def test_a_prompt_and_then_answers(self):
+        self.begin(); self.put("prompt", "busy"); self.app(**self.answer())
+        self.app(op="ask", project=self.listed()["key"], id="ask001", kind="update", at=""); time.sleep(0.3); self.put("prompt", "")
+        self.until(lambda: self.got("sent").count("\n") == 2)
+        first, second = self.got("sent").splitlines()
+        self.assertEqual(first, "Bring the questions file for Pocket Decisions up to date."); self.assertIn("I answered Q12", second)
+        self.assertTrue(self.listed()["asks"][0]["typed"])
+
+    def test_a_background_session(self):
+        self.script("pane", '#!/bin/sh\n"$HOME/claude" --bg-pty-host\n')
+        self.put("input", json.dumps({"session_id": "s1", "cwd": self.project, "source": "fork", "hook_event_name": "SessionStart"})); self.begin(); self.nothing("agent view")
+
+    def test_the_sign_of_life(self):
+        self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); sign = self.home + "/.pocket-decisions/sessions/s1.watcher"
+        os.utime(sign, (1, 1)); self.until(lambda: abs(os.stat(sign).st_mtime - time.time()) < 30)
+
     def test_told_again_but_not_for_ever(self):
         self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.app(**self.answer())
         self.until(lambda: self.got("sent").count("\n") == 3); time.sleep(1); self.assertEqual(self.got("sent").count("\n"), 3)
@@ -525,7 +719,7 @@ class Typing(Helper):
         self.begin("../sockets2/abc123"); self.hook("end"); self.until(lambda: self.got("over"))
 
 
-for part in (Files, Sessions, Typing):
+for part in (Files, Projects, Sessions, Typing):
     for name in dir(Helper):  # not all over again
         if name.startswith("test_"): setattr(part, name, None)
 
