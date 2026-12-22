@@ -96,10 +96,17 @@ class FakeNotices implements Notices {
   int cleared = 0;
   bool allows = true;
 
+  /// Fails once.
+  bool broken = false;
+
   @override
   Future<bool> allowed() async => allows;
   @override
   Future<void> show(String title, String text, {required bool quiet}) async {
+    if (broken) {
+      broken = false;
+      throw StateError('no');
+    }
     said.add('$title|$text');
     this.quiet.add(quiet);
   }

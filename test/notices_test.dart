@@ -105,6 +105,12 @@ void main() {
       ask([answered('changed')]);
       await look();
       expect(phone.said, hasLength(1));
+      // Also if it was answered and reworded between two looks.
+      ask([question('Q1', 'First?')]);
+      await look(seen: true);
+      ask([answered('changed')]);
+      await look();
+      expect(phone.said, hasLength(2));
     });
 
     test('questions that are missing while the file is mended are not new after', () async {
@@ -126,10 +132,23 @@ void main() {
       fake.error = LinkError('Could not reach it.');
       await look();
       fake.error = null;
+      ask([question('Q1', 'First?', needed: 'blocking')]);
       await Store.setNotifyAbout(NotifyAbout.nothing);
       await look();
       expect(phone.said, isEmpty);
       expect(phone.cleared, 0);
+    });
+
+    test('one that fails does not keep the next from it', () async {
+      phone.broken = true;
+      final d = Decisions(link: (_) => fake);
+      await d.load();
+      await d.syncAll();
+      final first = expectLater(Herald.tell(d, seen: false), throwsStateError), second = Herald.tell(d, seen: false);
+      await first;
+      await second;
+      expect(phone.said, hasLength(1));
+      await d.end();
     });
 
     test('what was told can be lost without harm', () async {
@@ -210,6 +229,10 @@ void main() {
     });
 
     test('that Android stops ends soon', () async {
+      // What was there before is not told of: the check found nothing new.
+      await Store.setNotifyAbout(NotifyAbout.nothing);
+      await look();
+      await Store.setNotifyAbout(NotifyAbout.all);
       fake.hold = Completer();
       final c = check(), run = c.run();
       await Future<void>.delayed(const Duration(milliseconds: 100));

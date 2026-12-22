@@ -1,3 +1,4 @@
+// ignore_for_file: invalid_use_of_visible_for_testing_member
 // Pictures of the screens, with made-up projects:
 //
 //   flutter test tool/screenshots_test.dart     writes build/shots/*.png
@@ -7,6 +8,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pocket_decisions/services/background.dart';
 import 'package:pocket_decisions/services/link.dart';
 
 import '../test/fake.dart';
@@ -99,8 +101,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.pageBack();
     await tester.pumpAndSettle();
+    Background.debugPossible = true;
     await tester.tap(find.byTooltip('Settings'));
     await shot('17-dark-settings');
+    Background.debugPossible = null;
     await end(tester, d);
 
     d = await start(tester, fake);
