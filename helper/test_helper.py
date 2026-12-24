@@ -1335,9 +1335,9 @@ for change in (lambda: h.save(h.HOME + "/a/b/c.json", 2), lambda: h.save(h.HOME 
 h.log("wait", Exception("e")); print(os.path.exists(h.HOME)); os.rename(h.HOME + "-away", h.HOME); h.save(h.HOME + "/a/d/e.json", 3); print(h.load(h.HOME + "/a/d/e.json"))"""
         self.assertEqual(subprocess.run([sys.executable, "-c", script, HELPER], env=self.env, stdout=subprocess.PIPE, check=True).stdout.decode().split(), ["refused"] * 3 + ["False", "3"])
 
-    def test_the_watcher_was_killed(self):
+    def test_the_watcher_hangs(self):
         self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); pid = int(self.read(self.home + "/.pocket-decisions/sessions/s1.watcher").split()[0])
-        os.kill(pid, signal.SIGKILL); self.app(**self.answer()); self.until(lambda: "nothing types" in (self.listed()["trouble"] or ""))
+        os.kill(pid, signal.SIGSTOP); self.app(**self.answer()); self.until(lambda: "nothing types" in (self.listed()["trouble"] or ""))
 
     def test_a_slow_start(self):
         self.script("claude", '#!/bin/sh\n"%s" "%s" hook wait < "$HOME/input" &\nsleep 1; "%s" "%s" hook start < "$HOME/input"; sleep 60\n' % ((sys.executable, HELPER) * 2))

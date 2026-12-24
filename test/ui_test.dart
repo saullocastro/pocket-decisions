@@ -1219,6 +1219,33 @@ void main() {
         }
       });
 
+      testWidgets('without a connection it is said so, and what is written on stays', (t) async {
+        final p = Pending(id: 'abcdef', machine: 'm1', project: 'bridge', at: DateTime.utc(2026, 12, 24), kind: Pending.message, note: 'Go on.');
+        final d = await start(t, fake);
+        fake.error = LinkError('No connection.');
+        await d.write(d.projects.single, 'More.');
+        await t.pumpAndSettle();
+        await tap(t, find.text('Bridge monitoring'));
+        await tap(t, find.text('Don\'t send'));
+        d.setDraft(d.projects.single, Pending.message, null, 'Less.');
+        // Another, of an app that was closed in the middle of this.
+        await Store.saveOutbox([p]);
+        await Store.saveTakenBack([...await Store.takenBack(), const TakenBack(machine: 'm1', project: 'bridge', id: 'abcdef')]);
+        await d.saveDrafts();
+        await d.load();
+        unawaited(d.syncAll());
+        await t.pumpAndSettle();
+        expect(find.textContaining('Go on.\n\nYou are taking this back'), findsOneWidget);
+        expect(find.text('Don\'t send'), findsNothing);
+        fake.error = null;
+        await d.syncAll();
+        await t.pumpAndSettle();
+        expect(find.textContaining('taking this back'), findsNothing);
+        expect(d.draft(d.projects.single, Pending.message)!.note, 'Less.');
+        expect(sent('ask').where((r) => r['id'] == 'abcdef'), isEmpty);
+        await end(t, d);
+      });
+
       testWidgets('is asked for once its project is there again', (t) async {
         there(true);
         final d = await start(t, fake), e = d.projects.single, all = fake.projects;
@@ -1305,9 +1332,12 @@ void main() {
       testWidgets('is asked for again while the machine still has it', (t) async {
         there(true);
         final d = await start(t, fake);
-        fake.reply = (r) => r['op'] == 'cancel' ? {'version': 1, 'error': 'the disk is full'} : null;
-        expect(await t.runAsync(() => d.takeBack(d.projects.single, 'abcdef', 'Go on.')), isNull);
-        expect(d.draft(d.projects.single, Pending.message), isNull);
+        for (final odd in [{'error': 'the disk is full'}, {'result': 'stored'}, {'result': 5}]) {
+          fake.asked.clear();
+          fake.reply = (r) => r['op'] == 'cancel' ? {'version': 1, ...odd} : null;
+          expect(await t.runAsync(() => d.takeBack(d.projects.single, 'abcdef', 'Go on.')), isNull);
+          expect(d.draft(d.projects.single, Pending.message), isNull);
+        }
         fake.reply = (r) {
           if (r['op'] == 'cancel') there(false);
           return null;
