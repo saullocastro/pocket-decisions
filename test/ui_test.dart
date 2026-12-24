@@ -880,6 +880,7 @@ void main() {
       ];
       final d = await start(t, fake);
       expect(order(t), ['Gamma', 'Alpha', 'Beta']);
+      expect(find.text('Nothing waits'), findsOneWidget); // in Beta only
       expect(find.text('1 question waits for you, 1 blocking. Claude has stopped in 1 project.'), findsOneWidget);
       expect(find.text('Finished'), findsOneWidget);
       expect(find.textContaining('All 30 files are imported. - Next: plots'), findsOneWidget);
@@ -911,6 +912,8 @@ void main() {
       await tap(t, find.text('Leave it for now'));
       await tap(t, find.text('Bring it back'));
       expect(d.yourTurn(d.find('m1', 'c')!), isTrue);
+      await d.setAside(d.find('m1', 'c')!, true);
+      expect(await Store.aside(), {'m1/c': 't2'});
       await d.removeMachine(d.machines.single);
       expect(await Store.aside(), isEmpty);
       await end(t, d);
@@ -998,6 +1001,26 @@ void main() {
       expect(note(t), isEmpty);
       expect(find.text('Go on with the paper.'), findsOneWidget);
       expect(find.textContaining('Your last message, read '), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('that the machine shows already is shown once', (t) async {
+      final d = await start(t, fake);
+      // The machine has it, but its reply got lost.
+      fake.reply = (r) {
+        if (r['op'] == 'ask') {
+          fake.projects.single['asks'] = [{'id': r['id'], 'kind': 'message', 'note': r['note'], 'at': '', 'typed': false}];
+          fake.reply = (r) => r['op'] == 'ask' ? throw LinkError('lost') : null;
+          throw LinkError('lost');
+        }
+        return null;
+      };
+      await d.write(d.projects.single, 'Go on with the paper.');
+      await t.pumpAndSettle();
+      expect(d.outbox, hasLength(1));
+      d.state('m1').overview = Overview({'version': 1, 'host': 'node12', 'projects': fake.projects, 'can': ['message']});
+      await tap(t, find.text('Bridge monitoring'));
+      expect(find.textContaining('Go on with the paper.'), findsOneWidget);
       await end(t, d);
     });
 
