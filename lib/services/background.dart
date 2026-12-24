@@ -165,7 +165,7 @@ class BackgroundCheck {
   Future<void> run() => _over ??= Turns.checkStarts(_run, _halt);
 
   Future<void> _run() async {
-    if (_halt.isCompleted || await Store.notifyAbout() == NotifyAbout.nothing) return;
+    if (_halt.isCompleted || !await Store.notifies()) return;
     final d = _make();
     unawaited(_halt.future.then((_) => d.end()));
     try {

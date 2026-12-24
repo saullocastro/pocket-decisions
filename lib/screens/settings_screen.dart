@@ -19,6 +19,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
   bool? _lock;
   bool _canAsk = true;
   NotifyAbout? _about;
+  bool _stops = false;
   bool _permitted = true;
 
   @override
@@ -28,6 +29,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     if (Background.possible) {
       // What can't be read is as good as off.
       Store.notifyAbout().catchError((Object _) => NotifyAbout.nothing).then((v) => mounted ? setState(() => _about = v) : null);
+      Store.notifyStops().then((v) => mounted ? setState(() => _stops = v) : null, onError: (Object _) {});
       WidgetsBinding.instance.addObserver(this);
       _look();
     }
@@ -55,22 +57,28 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
     }
   }
 
-  Future<void> _notify(NotifyAbout about) async {
+  Future<void> _notify({NotifyAbout? about, bool? stops}) async {
     final decisions = DecisionsScope.read(context);
-    if (about != NotifyAbout.nothing && !await Notices.phone.allowed()) {
+    final more = about != null && about != NotifyAbout.nothing || stops == true;
+    if (more && !await Notices.phone.allowed()) {
       if (mounted) snack(context, 'First allow notifications for Pocket Decisions, in the phone\'s settings.');
       return;
     }
     // In this order, a check that isn't wanted finds nothing to do.
-    await Store.setNotifyAbout(about);
-    await Background.schedule(about != NotifyAbout.nothing);
-    if (about == NotifyAbout.nothing) {
+    if (about != null) await Store.setNotifyAbout(about);
+    if (stops != null) await Store.setNotifyStops(stops);
+    final any = await Store.notifies();
+    await Background.schedule(any);
+    if (!any) {
       await Herald.hush();
     } else if (decisions.loaded) {
       await Herald.tell(decisions, seen: true); // only what comes from now on
     }
     if (!mounted) return;
-    setState(() => _about = about);
+    setState(() {
+      _about = about ?? _about;
+      _stops = stops ?? _stops;
+    });
     _look();
   }
 
@@ -124,10 +132,17 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       showSelectedIcon: false,
                       segments: [for (final n in NotifyAbout.values) ButtonSegment(value: n, label: Text(n.label))],
                       selected: {_about!},
-                      onSelectionChanged: (s) => _save(() => _notify(s.first)),
+                      onSelectionChanged: (s) => _save(() => _notify(about: s.first)),
                     ),
                   ),
-                  if (!_permitted && _about != NotifyAbout.nothing)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Also when Claude stops'),
+                    subtitle: const Text('Once each time that nothing goes on in a project without you.'),
+                    value: _stops,
+                    onChanged: (v) => _save(() => _notify(stops: v)),
+                  ),
+                  if (!_permitted && (_about != NotifyAbout.nothing || _stops))
                     Row(
                       children: [
                         Expanded(
@@ -136,13 +151,13 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                             style: text.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.error),
                           ),
                         ),
-                        TextButton(onPressed: () => _save(() => _notify(_about!)), child: const Text('Allow')),
+                        TextButton(onPressed: () => _save(() => _notify(about: _about, stops: _stops)), child: const Text('Allow')),
                       ],
                     ),
                   const SizedBox(height: 8),
                   Text(
                     'While the app is closed, it looks about every 15 minutes, less often while the phone sleeps. '
-                    'It also sends answers that couldn\'t be sent before. The notification names the projects, not the questions.',
+                    'It also sends what couldn\'t be sent before. The notification names the projects, not what is asked or said there.',
                     style: text.bodyMedium?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
                   ),
                 ],

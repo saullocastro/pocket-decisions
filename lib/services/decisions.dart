@@ -51,6 +51,7 @@ class Decisions extends ChangeNotifier {
   List<Pending> outbox = [];
   Map<String, Draft> _drafts = {};
   Map<String, Map<String, String>> _names = {};
+  Map<String, String> _aside = {};
   bool loaded = false;
   bool _disposed = false;
   Timer? _draftTimer, _late;
@@ -82,11 +83,13 @@ class Decisions extends ChangeNotifier {
 
   Future<void> load() async {
     // All or nothing: saving what was read halfway would lose the rest.
-    final (m, o, d, n) = (await Store.machines(), await Store.outbox(), await Store.drafts(), await Store.names());
+    final (m, o, d, n, a) =
+        (await Store.machines(), await Store.outbox(), await Store.drafts(), await Store.names(), await Store.aside());
     machines = m;
     outbox = o;
     _drafts = d;
     _names = n;
+    _aside = a;
     for (final m in machines) {
       final saved = await Store.overview(m.id);
       if (saved == null) continue;
@@ -105,16 +108,53 @@ class Decisions extends ChangeNotifier {
 
   // -------------------------------------------------------------- reading
 
+  /// First where nothing goes on without the author, then by what is asked.
   List<Entry> get projects => [
         for (final m in machines)
           for (final p in state(m.id).overview?.projects ?? const <Project>[]) (machine: m, project: p),
       ]..sort((a, b) {
           int count(Entry e, [Needed? n]) =>
               e.project.questions.where((q) => (n == null || q.needed == n) && needsAuthor(e, q)).length;
-          var c = count(b, Needed.blocking).compareTo(count(a, Needed.blocking));
+          var c = (yourTurn(b) ? 1 : 0).compareTo(yourTurn(a) ? 1 : 0);
+          if (c == 0) c = count(b, Needed.blocking).compareTo(count(a, Needed.blocking));
           if (c == 0) c = count(b).compareTo(count(a));
           return c != 0 ? c : nameOf(a).toLowerCase().compareTo(nameOf(b).toLowerCase());
         });
+
+  static String _place(Entry e) => '${e.machine.id}/${e.project.key}';
+
+  /// Whether something is on its way to the session, which it goes on with.
+  bool underWay(Entry e) =>
+      pendingOf(e).any((p) => p.state == PendingState.waiting || p.state == PendingState.sent) ||
+      e.project.asks.isNotEmpty ||
+      e.project.questions.any((q) => q.answer != null && !q.answer!.delivered && standing(e, q) == Standing.answered);
+
+  /// Whether Claude has stopped there, and the author hasn't replied to that.
+  bool yourTurn(Entry e) => (e.project.session?.stopped ?? false) && !underWay(e) && !isAside(e);
+
+  /// Whether the author leaves it at that, until Claude has done more.
+  bool isAside(Entry e) => e.project.session?.turn != null && _aside[_place(e)] == e.project.session!.turn;
+
+  Future<void> setAside(Entry e, bool on) async {
+    _mustBeLoaded();
+    final next = {..._aside};
+    on ? next[_place(e)] = e.project.session!.turn! : next.remove(_place(e));
+    final old = _aside;
+    _aside = next;
+    _changed();
+    try {
+      await Store.saveAside(next);
+    } catch (_) {
+      if (identical(_aside, next)) {
+        _aside = old;
+        _changed();
+      }
+      rethrow;
+    }
+  }
+
+  /// Whether the helper there is new enough for messages.
+  bool takesMessages(Entry e) => state(e.machine.id).overview?.takesMessages ?? false;
 
   /// The author's own name for a folder, if there is one.
   String? ownName(String machine, String folder) => _names[machine]?[folder];
@@ -221,6 +261,23 @@ class Decisions extends ChangeNotifier {
         Pending(id: Pending.newId(), machine: e.machine.id, project: e.project.key, at: clock.now(), kind: kind),
         (o) => o.machine == e.machine.id && o.project == e.project.key && o.kind == kind,
       );
+
+  /// Sends a message in the author's own words. Returns once it is safe on
+  /// the phone. Unlike an answer, it doesn't replace the one before.
+  Future<void> write(Entry e, String text) async {
+    await _put(
+      Pending(
+        id: Pending.newId(),
+        machine: e.machine.id,
+        project: e.project.key,
+        at: clock.now(),
+        kind: Pending.message,
+        note: text.trim(),
+      ),
+      (_) => false,
+    );
+    setDraft(e, Pending.message, null, '');
+  }
 
   Future<void> _put(Pending p, bool Function(Pending) replaced) async {
     _mustBeLoaded();
@@ -330,11 +387,13 @@ class Decisions extends ChangeNotifier {
     outbox = [...outbox.where((p) => p.machine != m.id)];
     _drafts.removeWhere((k, _) => k.startsWith('${m.id}/'));
     _names = {..._names}..remove(m.id);
+    _aside = {..._aside}..removeWhere((k, _) => k.startsWith('${m.id}/'));
     _states.remove(m.id);
     _changed();
     await _saveOutbox();
     await saveDrafts();
     await Store.saveNames(_names);
+    await Store.saveAside(_aside);
     await Store.saveOverview(m.id, null);
   }
 

@@ -13,6 +13,6 @@ class DecisionsScope extends InheritedNotifier<Decisions> {
   static Decisions read(BuildContext context) => context.getInheritedWidgetOfExactType<DecisionsScope>()!.notifier!;
 }
 
-void snack(BuildContext context, String text) => ScaffoldMessenger.of(context)
+void snack(BuildContext context, String text, {bool brief = false}) => ScaffoldMessenger.of(context)
   ..hideCurrentSnackBar()
-  ..showSnackBar(SnackBar(content: Text(text)));
+  ..showSnackBar(SnackBar(content: Text(text), duration: Duration(milliseconds: brief ? 1200 : 4000)));

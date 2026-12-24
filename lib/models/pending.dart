@@ -29,7 +29,7 @@ enum PendingState {
   closed,
 }
 
-/// An answer, or a standard prompt, on its way to a machine. It is saved
+/// An answer, a standard prompt or a message, on its way to a machine. It is saved
 /// before it is sent, and sending it twice does no harm: its id is the same.
 class Pending {
   Pending({
@@ -54,8 +54,12 @@ class Pending {
   final String title, wording, note;
   final Reply reply;
 
-  /// For a standard prompt: which one.
+  /// For a standard prompt: which one. For a message: [message].
   final String? kind;
+
+  /// The [kind] of a message in the author's own words, which are its [note].
+  static const message = 'message';
+  bool get isMessage => kind == message;
 
   PendingState state;
 
@@ -69,7 +73,7 @@ class Pending {
   Map<String, dynamic> get request {
     final at = '${this.at.toUtc().toIso8601String().substring(0, 19)}Z';
     return kind != null
-        ? {'op': 'ask', 'project': project, 'id': id, 'kind': kind, 'at': at}
+        ? {'op': 'ask', 'project': project, 'id': id, 'kind': kind, 'at': at, if (isMessage) 'note': note}
         : {
             'op': 'answer', 'project': project, 'id': id, 'question': question, //
             'wording': wording, 'reply': reply.name, 'note': note, 'at': at,

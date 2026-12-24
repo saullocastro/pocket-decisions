@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0 (2026-12-24)
+
+After installing it, run the two commands of step 1 of the setup again on each machine, to renew the helper there. Sessions may stay open.
+
+- **Where Claude has stopped comes first.** A project where nothing goes on without you moves to the top of the list, with how long it has been waiting and the beginning of Claude's last message. Its page shows that message in full. Claude can say in its questions file whether the work is finished or paused. *Leave it for now* moves the project down again until Claude has done more.
+- **Write to Claude**, from any project: a message in your own words, on how to go on. It gets there as your answers do: saved on the phone first, typed only while Claude is idle at an empty prompt, and shown until Claude has read it. Until then you can take it back.
+- **"Idle" now means idle.** Before, a session that waited for a background job was shown as idle. The app now goes by Claude Code's own record: working, waiting for a background job, going on later by itself, waiting for you at a dialog in its session, or stopped.
+- **Also when Claude stops**: a new switch in the settings, off until you turn it on, to be notified of that too. The notification names the project, not what Claude said.
+- After sending an answer, the short message about it no longer covers the replies to the next question for long.
+- The files of a release now have the version in their names, as in `pocket-decisions-0.3.0.apk`.
+
 ## 0.2.0 (2026-12-22)
 
 - **Notifications of new questions**, on Android. In *Settings*, choose *Blocking* or *All*; they are off until then. While the app is closed, the phone looks about every 15 minutes, less often while it sleeps, and also sends answers that couldn't be sent before. The notification says how many questions wait and in which projects, not what they ask, as it may show on a locked phone. It goes away once you have seen them in the app.

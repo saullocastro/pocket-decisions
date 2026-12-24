@@ -33,7 +33,9 @@ class Store {
       ('names_v1', names),
       ('known_hosts_v1', knownHosts),
       ('key_v1', () => _storage.read(key: 'key_v1')),
+      ('aside_v1', aside),
       ('notify', notifyAbout),
+      ('notify_stops', notifyStops),
       ('told_v1', () => _storage.read(key: 'told_v1')),
     ]) {
       try {
@@ -87,6 +89,11 @@ class Store {
       };
   static Future<void> saveNames(Map<String, Map<String, String>> names) => _save('names_v1', names);
 
+  /// Where Claude has stopped and the author leaves it at that, for now: the
+  /// turn it stopped at, by project.
+  static Future<Map<String, String>> aside() async => (await _json('aside_v1') as Map? ?? {}).cast<String, String>().map(MapEntry.new);
+  static Future<void> saveAside(Map<String, String> aside) => _save('aside_v1', aside);
+
   static Future<String> knownHosts() async => await _storage.read(key: 'known_hosts_v1') ?? '';
   static Future<void> saveKnownHosts(String text) => _storage.write(key: 'known_hosts_v1', value: text);
 
@@ -99,6 +106,13 @@ class Store {
 
   static Future<NotifyAbout> notifyAbout() async => NotifyAbout.of(await _storage.read(key: 'notify'));
   static Future<void> setNotifyAbout(NotifyAbout about) => _storage.write(key: 'notify', value: about.name);
+
+  /// Whether to tell of sessions that have stopped.
+  static Future<bool> notifyStops() async => await _storage.read(key: 'notify_stops') == 'on';
+  static Future<void> setNotifyStops(bool on) => _storage.write(key: 'notify_stops', value: on ? 'on' : 'off');
+
+  /// Whether there is anything to look for while the app is closed.
+  static Future<bool> notifies() async => await notifyAbout() != NotifyAbout.nothing || await notifyStops();
 
   /// Without it, some are told of again: no reason to stop.
   static Future<Told> told() async {

@@ -12,6 +12,7 @@ import '../services/store.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/lock_gate.dart';
 import '../widgets/parts.dart';
+import '../widgets/prose.dart';
 import '../widgets/scope.dart';
 import 'browse_screen.dart';
 import 'machine_edit_screen.dart';
@@ -68,7 +69,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// Again at each start: after an update, Android has to be told anew.
   Future<void> _schedule() async {
     try {
-      if (Background.possible && await Store.notifyAbout() != NotifyAbout.nothing) await Background.schedule(true);
+      if (Background.possible && await Store.notifies()) await Background.schedule(true);
     } catch (e) {
       debugPrint('Could not schedule the checks: $e');
     }
@@ -150,6 +151,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final projects = decisions.projects;
     final waiting = [for (final e in projects) ...decisions.waiting(e)];
     final blocking = waiting.where((q) => q.needed == Needed.blocking).length;
+    final stopped = projects.where(decisions.yourTurn).length;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Pocket Decisions'),
@@ -207,12 +209,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     Padding(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                       child: Text(
-                        waiting.isEmpty
+                        waiting.isEmpty && stopped > 0
+                            ? 'Claude has stopped in ${count(stopped, 'project')}.'
+                            : waiting.isEmpty
                             ? projects.any((e) => e.project.status == FileStatus.problems)
                                   ? 'Nothing waits for you in the files that can be read.'
                                   : 'Nothing waits for you.'
                             : '${count(waiting.length, 'question waits', 'questions wait')} for you'
-                                  '${blocking == 0 ? '.' : ', $blocking blocking.'}',
+                                  '${blocking == 0 ? '.' : ', $blocking blocking.'}'
+                                  '${stopped == 0 ? '' : ' Claude has stopped in ${count(stopped, 'project')}.'}',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),
@@ -254,7 +259,9 @@ class _Lost extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Notice(
     text: pending.kind != null
-        ? 'A prompt was not sent: its project is no longer in the list.'
+        ? pending.isMessage
+              ? 'Your message was not sent: its project is no longer in the list. You wrote: ${pending.note}'
+              : 'A prompt was not sent: its project is no longer in the list.'
         : 'Your answer to ${pending.question} (${pending.title}) was not sent: its project is no longer in the '
               'list. You answered: ${pending.reply.label}${pending.note.isEmpty ? '' : ', ${pending.note}'}',
     actions: [TextButton(onPressed: () => DecisionsScope.read(context).discard(pending), child: const Text('Dismiss'))],
@@ -273,6 +280,7 @@ class _ProjectCard extends StatelessWidget {
     final theme = Theme.of(context);
     final p = entry.project;
     final waiting = decisions.waiting(entry);
+    final yours = decisions.yourTurn(entry), said = yours ? p.session!.last : null;
     final quiet = theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
@@ -302,24 +310,42 @@ class _ProjectCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (p.now != null) ...[Text(p.now!, maxLines: 2, overflow: TextOverflow.ellipsis), const SizedBox(height: 8)],
+                    if (said ?? p.now case final text?) ...[
+                      Text(
+                        said == null ? text : Prose.plain(text),
+                        maxLines: said == null ? 2 : 3,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
                       children: [
+                        if (yours)
+                          Tag(
+                            stoppedAs(p),
+                            icon: p.session!.doing == Doing.asking
+                                ? Icons.touch_app_outlined
+                                : p.work == 'finished'
+                                ? Icons.done_all
+                                : Icons.pause,
+                            color: theme.colorScheme.primaryContainer,
+                            onColor: theme.colorScheme.onPrimaryContainer,
+                          ),
                         for (final n in Needed.values)
                           if (waiting.where((q) => q.needed == n).length case final c when c > 0)
                             Tag.needed(context, n, text: '$c ${n.label.toLowerCase()}'),
                         if (decisions.unsent(entry).isNotEmpty)
                           const Tag('Not sent yet', icon: Icons.outbox_outlined)
-                        else if (waiting.isEmpty && p.status == FileStatus.ok)
+                        else if (waiting.isEmpty && !yours && p.status == FileStatus.ok)
                           const Tag('Nothing waits', icon: Icons.check),
                         if (p.status != FileStatus.ok) Tag(p.status.label, icon: Icons.description_outlined),
                         if (p.trouble != null) const Tag('Something waits there', icon: Icons.hourglass_empty),
                       ],
                     ),
                     const SizedBox(height: 8),
-                    Text('${entry.machine.title} · ${stateOf(p)}', style: quiet),
+                    Text([entry.machine.title, stateOf(p), ?sinceOf(p)].join(' · '), style: quiet),
                   ],
                 ),
               ),

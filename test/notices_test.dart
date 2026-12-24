@@ -113,6 +113,66 @@ void main() {
       expect(phone.said, hasLength(2));
     });
 
+    group('where Claude has stopped', () {
+      void stands({String turn = 't1', String state = 'idle', String? work, List<Map<String, dynamic>> questions = const [], String status = 'ok'}) => fake.projects = [
+            project('bridge', 'Bridge monitoring', questions: questions, more: {'session': stopped(turn: turn, state: state), 'work': work, 'status': status}),
+            project('paper', 'Paper', more: {'session': stopped(state: 'working')}),
+          ];
+
+      setUp(() => Store.setNotifyStops(true));
+
+      test('is told of once each time, and not what Claude said', () async {
+        await Store.setNotifyAbout(NotifyAbout.nothing);
+        stands(questions: [question('Q1', 'First?')]);
+        await look();
+        await look();
+        expect(phone.said, ['Claude has stopped in 1 project|Bridge monitoring: Has stopped']);
+        stands(state: 'working', turn: 't2');
+        await look();
+        expect(phone.cleared, 1);
+        stands(turn: 't2', work: 'finished');
+        await look();
+        expect(phone.said.last, 'Claude has stopped in 1 project|Bridge monitoring: Finished');
+        stands(turn: 't3', state: 'asking');
+        await look();
+        expect(phone.said.last, 'Claude has stopped in 1 project|Bridge monitoring: Waits in its session');
+        expect(phone.quiet, [false, false, false]);
+      });
+
+      test('is told of beside the questions', () async {
+        stands(questions: [question('Q1', 'First?', needed: 'blocking')]);
+        fake.projects.last['session'] = stopped(turn: 'p1');
+        await look();
+        expect(phone.said, ['1 question waits for you, 1 blocking. Claude has stopped in 2 projects|Bridge monitoring: 1, 1 blocking. Has stopped\nPaper: Has stopped']);
+      });
+
+      test('is not told of when that is off, or was seen, or left', () async {
+        await Store.setNotifyStops(false);
+        stands();
+        await look();
+        await Store.setNotifyStops(true);
+        await look(seen: true);
+        await look();
+        expect(phone.said, isEmpty);
+        stands(turn: 't2');
+        final d = Decisions(link: (_) => fake);
+        await d.load();
+        await d.syncAll();
+        await d.setAside(d.projects.firstWhere((e) => e.project.key == 'bridge'), true);
+        await d.end();
+        await look();
+        expect(phone.said, isEmpty);
+      });
+
+      test('in a file with mistakes is no longer told of once it goes on', () async {
+        stands(status: 'problems');
+        await look();
+        stands(status: 'problems', state: 'working');
+        await look();
+        expect((await Store.told()).told, isEmpty);
+      });
+    });
+
     test('questions that are missing while the file is mended are not new after', () async {
       await look(seen: true);
       ask([], status: 'problems');
@@ -236,6 +296,14 @@ void main() {
       expect(fake.asked.map((r) => r['op']), ['answer', 'list']);
       expect(phone.said, hasLength(1));
       expect(await Store.outbox(), isEmpty);
+    });
+
+    test('looks also if only sessions that stop are wanted', () async {
+      await Store.setNotifyAbout(NotifyAbout.nothing);
+      await Store.setNotifyStops(true);
+      fake.projects = [project('bridge', 'Bridge monitoring', more: {'session': stopped()})];
+      await BackgroundCheck(() => Decisions(link: (_) => fake)).run();
+      expect(phone.said, hasLength(1));
     });
 
     test('does nothing when it is off', () async {

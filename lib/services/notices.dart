@@ -71,7 +71,7 @@ class PhoneNotices implements Notices {
         android: AndroidNotificationDetails(
           'questions',
           'Questions',
-          channelDescription: 'New questions that wait for you',
+          channelDescription: 'New questions, and projects where Claude has stopped',
           silent: quiet,
           styleInformation: BigTextStyleInformation(text),
         ),
@@ -86,7 +86,11 @@ class PhoneNotices implements Notices {
   }
 }
 
-/// Tells the author of new questions, each once.
+/// What waits for the author: a question, or without one, a session that has
+/// stopped.
+typedef _Matter = (Entry, Question?);
+
+/// Tells the author of new questions and of sessions that stop, each once.
 class Herald {
   static Future<void>? _last;
 
@@ -119,13 +123,14 @@ class Herald {
       });
 
   static Future<void> _tell(Decisions d, {required bool seen}) async {
-    final about = await Store.notifyAbout();
-    if (about == NotifyAbout.nothing) return;
+    final about = await Store.notifyAbout(), stops = await Store.notifyStops();
+    if (about == NotifyAbout.nothing && !stops) return;
     // Nothing counts as told of while the phone doesn't let it be shown.
     if (!seen && !await Notices.phone.permitted()) return;
     final before = await Store.told();
-    final waiting = <String, (Entry, Question)>{};
+    final waiting = <String, _Matter>{};
     for (final e in d.projects) {
+      if (d.yourTurn(e)) waiting['${e.machine.id}/${e.project.key}$_turn${e.project.session!.turn}'] = (e, null);
       for (final q in d.waiting(e)) {
         waiting[_key(d, e, q)] = (e, q);
       }
@@ -136,13 +141,17 @@ class Herald {
       for (final e in d.projects)
         if (e.project.status != FileStatus.ok) '${e.machine.id}/${e.project.key}/': {for (final q in e.project.questions) q.id},
     };
-    bool missing(String key) => unsure.entries.any((e) =>
+    bool missing(String key) => !key.contains(_turn) && unsure.entries.any((e) =>
         key.startsWith(e.key) && !e.value.contains(key.substring(e.key.length).split('/').first.replaceFirst('!', '')));
     bool kept(String key) =>
         waiting.containsKey(key) || key.endsWith('!') && waiting.containsKey(key.substring(0, key.length - 1)) || missing(key);
     final of = {
       for (final e in waiting.entries)
-        if (about == NotifyAbout.all || e.value.$2.needed == Needed.blocking) e.key: e.value,
+        if (switch (e.value.$2) {
+          null => stops,
+          final q => about == NotifyAbout.all || about == NotifyAbout.blocking && q.needed == Needed.blocking,
+        })
+          e.key: e.value,
     };
     final told = before.told.where(kept).toSet(), seenNow = before.seen.where(kept).toSet();
     if (seen) {
@@ -163,6 +172,9 @@ class Herald {
     if (!_same(before, next)) await Store.saveTold(next);
   }
 
+  /// Between a project and the turn that Claude stopped at.
+  static const _turn = '/turn/';
+
   /// What makes a question a new one. One that waits again after an answer,
   /// or that has become blocking, is told of again.
   static String _key(Decisions d, Entry e, Question q) => '${e.machine.id}/${e.project.key}/${q.id}'
@@ -179,21 +191,35 @@ class Herald {
       a.seen.length == b.seen.length &&
       a.seen.containsAll(b.seen);
 
-  static (String, String) _words(Decisions d, List<(Entry, Question)> found) {
+  static (String, String) _words(Decisions d, List<_Matter> found) {
     String count(Iterable<Question> q) {
       final blocking = q.where((q) => q.needed == Needed.blocking).length;
       return blocking == 0 ? '' : ', $blocking blocking';
     }
 
-    final byProject = <String, List<Question>>{};
-    for (final (e, q) in found) {
-      (byProject[d.nameOf(e)] ??= []).add(q);
+    final byProject = <String, List<_Matter>>{};
+    for (final f in found) {
+      (byProject[d.nameOf(f.$1)] ??= []).add(f);
     }
-    final n = found.length;
+    final questions = found.map((f) => f.$2).nonNulls, n = questions.length, stopped = found.length - n;
+    final projects = stopped == 1 ? '1 project' : '$stopped projects';
+    // Neither what they ask nor what Claude said: the phone may show this
+    // while it is locked.
+    String line(List<_Matter> of) {
+      final asked = of.map((f) => f.$2).nonNulls;
+      return [
+        if (asked.isNotEmpty) '${asked.length}${count(asked)}',
+        for (final f in of)
+          if (f.$2 == null) stoppedAs(f.$1.project),
+      ].join('. ');
+    }
+
     return (
-      '${n == 1 ? '1 question waits' : '$n questions wait'} for you${count(found.map((f) => f.$2))}',
-      // Not what they ask: the phone may show this while it is locked.
-      [for (final p in byProject.entries) '${p.key}: ${p.value.length}${count(p.value)}'].join('\n'),
+      n == 0
+          ? 'Claude has stopped in $projects'
+          : '${n == 1 ? '1 question waits' : '$n questions wait'} for you${count(questions)}'
+                '${stopped == 0 ? '' : '. Claude has stopped in $projects'}',
+      [for (final p in byProject.entries) '${p.key}: ${line(p.value)}'].join('\n'),
     );
   }
 }
