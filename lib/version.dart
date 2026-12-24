@@ -5,4 +5,4 @@ const appVersion = '0.4.0';
 /// helper/pocket_decisions.py. A machine whose helper has an older RELEASE is
 /// offered this one, and takes only the very file.
 const helperRelease = '0.4.0';
-const helperSha256 = 'f54c50580dd9d47ba9ef53f4c4eb87d0bf01208c9e55ef20af28d7ecd20acab6';
+const helperSha256 = 'f9765c3bac09b84502a9b2974227e5b3c23b8cefd07e63efb95fee5215c7b61e';

@@ -1614,6 +1614,18 @@ void main() {
       await tap(t, find.text('Renew'));
       expect(find.text('It is not known whether the helper was renewed: Lab server did not answer in time.'), findsOneWidget);
       await end(t, again);
+      // It did say so, whatever comes after.
+      fake
+        ..error = null
+        ..reply = (r) {
+          if (r['op'] != 'renew') return null;
+          fake.error = LinkError('No network.');
+          return {'version': 1, 'error': 'there is no curl here to fetch it with'};
+        };
+      final last = await start(t, fake);
+      await tap(t, find.text('Renew'));
+      expect(find.text('Not renewed. Lab server: there is no curl here to fetch it with.'), findsOneWidget);
+      await end(t, last);
     });
 
     testWidgets('does not wait for another machine, which is asked again too', (t) async {
@@ -1937,6 +1949,9 @@ void main() {
       ('*All of it* is (*really*) done, *so*: "*yes*"', '<All of it> is (<really>) done, <so>: "<yes>"'),
       ('*Érde* und *weiter*', '<Érde> und <weiter>'),
       ('**bold** and *not*, **a b**.', '[bold] and <not>, [a b].'),
+      ('**Yes**/**No**, **Q12**/**Q13**: and/**or**', '[Yes]/[No], [Q12]/[Q13]: and/[or]'),
+      ('**/compact** now, **/data/raw** is full', '[/compact] now, [/data/raw] is full'),
+      ('**Note:** a **b**-c (**d**)', '[Note:] a [b]-c ([d])'),
       for (final s in [
         '2 * 3 * 4', 'a*b*c', 'x *= 2, y *= 3', 'only *one', '*.py and *.md', '*.py,*.md', //
         'src/*.py and lib/*.py', '/data/*/raw and /data/*/clean', 'SELECT *, a.* FROM t', 'rm run_* and test_*',
@@ -1954,6 +1969,10 @@ void main() {
     }
     // Code is as it is, also at the beginning of a message on the overview.
     expect(Prose.plain('Delete `src/*.o` and `lib/*.a`, **not `x`**?\n\n`a *b* c`'), 'Delete src/*.o and lib/*.a, not x? a *b* c');
+    // Not in a time that grows with the square of the length.
+    final time = Stopwatch()..start();
+    Prose.inline('**a ' * 10000, null);
+    expect(time.elapsedMilliseconds, lessThan(500));
     expect(Prose.inline('`a *b* c`', null).children!.cast<TextSpan>().single.text, 'a *b* c');
   });
 

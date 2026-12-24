@@ -474,8 +474,10 @@ class Decisions extends ChangeNotifier {
     if (!_renewing.add(m.id)) throw LinkError('The helper on ${m.title} is being renewed already.');
     _changed();
     final link = _link(m);
+    var replied = false;
     try {
       final reply = await link.request({'op': 'renew', 'release': appVersion, 'sha256': helperSha256, if (seen != null) 'seen': seen.change});
+      replied = true;
       if (reply['result'] == 'asks') return SettingsChange('${reply['path']}', '${reply['change']}');
       if (reply['result'] != 'renewed') throw LinkError('Not renewed. ${m.title}: ${reply['error'] ?? 'no proper answer'}.');
       // Others may share the home folder, and with it the helper.
@@ -488,8 +490,8 @@ class Decisions extends ChangeNotifier {
       // It may have been renewed all the same, and only the reply got lost.
       await sync(m.id);
       final s = state(m.id);
-      if (s.error != null) throw LinkError('It is not known whether the helper was renewed: ${e.message}');
-      if (outdated && !(s.overview?.outdated ?? true)) return null;
+      if (s.error != null && !replied) throw LinkError('It is not known whether the helper was renewed: ${e.message}');
+      if (outdated && s.error == null && !(s.overview?.outdated ?? true)) return null;
       rethrow;
     } finally {
       link.close();

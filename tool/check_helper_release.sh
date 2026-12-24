@@ -4,7 +4,8 @@
 set -eu
 release=$(sed -n 's/^RELEASE = "\([0-9.]*\)".*/\1/p' helper/pocket_decisions.py)
 [ -n "$release" ] || { echo "The helper has no RELEASE."; exit 1; }
-if [ -z "$(git ls-remote origin "refs/tags/v$release")" ]; then
+found=$(git ls-remote origin "refs/tags/v$release")  # on its own, so that a failure counts
+if [ -z "$found" ]; then
   echo "v$release is not published yet."
   exit
 fi

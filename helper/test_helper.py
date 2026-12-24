@@ -271,16 +271,31 @@ class Renewing(Helper):
 
     def test_the_author_s_order_stays(self):
         mine = json.loads(self.before[1]); mine["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": "mine.sh"}]})
-        self.write(json.dumps(mine), self.settings); self.before = self.before[0], self.read(self.settings)
-        self.assertEqual(self.renew()["result"], "renewed"); self.assertEqual(self.read(self.settings), self.before[1])
+        for sort in (False, True):  # an editor may put the keys in another order
+            self.write(json.dumps(mine, sort_keys=sort), self.settings); self.before = self.before[0], self.read(self.settings)
+            self.assertEqual(self.renew()["result"], "renewed"); self.assertEqual(self.read(self.settings), self.before[1])
         del mine["hooks"]["Stop"][0]; self.write(json.dumps(mine), self.settings); self.assertEqual(self.renew()["result"], "asks")
 
     def test_what_a_killed_one_left(self):
         ours = self.home + "/.pocket-decisions/"
         for name in ("new-0123456789ab-7.py", "new-0123456789ab-8.py"): self.write("x", ours + name)
-        os.utime(ours + "new-0123456789ab-7.py", (1, 1)); self.write("[1]", ours + "installed.json")
+        os.utime(ours + "new-0123456789ab-7.py", (1, 1))
+        for name in ("7", "8"): self.write("x", self.mine + "." + name + ".new")
+        os.utime(self.mine + ".7.new", (1, 1)); self.write("[1]", ours + "installed.json")
         self.assertEqual(self.renew()["result"], "renewed"); self.assertEqual([n for n in os.listdir(ours) if n.startswith("new-")], ["new-0123456789ab-8.py"])
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.mine))), ["pocket-answers", "pocket-decisions", "pocket-decisions.8.new"])
         self.write('{"model": "\\ud83d", "hooks": {}}', self.settings); asked = self.renew(); self.assertNotIn("doesn't run", json.dumps(asked)); self.assertNotIn("doesn't run", json.dumps(self.renew(seen=asked["change"])))
+
+    def test_several_at_once(self):
+        for _ in range(4):
+            got = []; all = [threading.Thread(target=lambda: got.append(self.renew())) for _ in range(6)]
+            for t in all: t.start()
+            for t in all: t.join()
+            self.assertEqual(got, [{"result": "renewed", "release": "9.0.1"}] * 6)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.mine))), ["pocket-answers", "pocket-decisions"])
+        # One that goes away between two looks.
+        r = subprocess.run([sys.executable, "-c", "import os, pocket_decisions as p; os.listdir = lambda _: ['new-a-1.py']; p.clear_away('/', r'new-.*')"], cwd=HERE, env=dict(self.env, PYTHONDONTWRITEBYTECODE="1"), stderr=subprocess.PIPE)
+        self.assertEqual((r.returncode, r.stderr), (0, b""))
 
     def test_claude_cannot_do_it(self):
         bin = self.home + "/.pocket-decisions/bin/pocket-answers"

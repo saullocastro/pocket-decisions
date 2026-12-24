@@ -1746,6 +1746,17 @@ def answer(request):
     return {"result": "stored"}
 
 
+def clear_away(folder, names):
+    """What a renewal left there that was killed."""
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        old = os.path.join(folder, name)
+        try:
+            if re.fullmatch(names, name) and time.time() - os.lstat(old).st_mtime > 3600:
+                remove(old)
+        except OSError:
+            pass  # another one, at the same moment, is done with it
+
+
 def renew(request):
     """Puts a newer helper in the place of this one: the one that was
     published with [release], and only if it is the very file the app knows of.
@@ -1767,10 +1778,7 @@ def renew(request):
         return {"error": "it could not be fetched: %s" % (short(got.stderr.decode("utf-8", "replace"), 200) or "curl failed")}
     if hashlib.sha256(got.stdout).hexdigest() != digest:
         return {"error": "what was fetched is not the helper that belongs to the app; nothing changed"}
-    for name in os.listdir(HOME):  # of one that was killed
-        old = os.path.join(HOME, name)
-        if re.fullmatch(r"new-\w+-\d+\.py", name) and time.time() - os.stat(old).st_mtime > 3600:
-            remove(old)
+    clear_away(HOME, r"new-\w+-\d+\.py")
     path = os.path.join(HOME, "new-%s-%d.py" % (digest[:12], os.getpid()))
     try:
         replace(path, got.stdout.decode("utf-8"))
@@ -1917,7 +1925,7 @@ def with_hooks(settings, install, allow=False):
             for event, matcher, name, more in ENTRIES]
     there = [(event, group) for event in hooks for group in hooks[event] if any(SELF in h.get("command", "") for h in group.get("hooks", []))]
     # Already as it should be: then the author's own order stays.
-    as_it_is = install and sorted(map(json.dumps, there)) == sorted(map(json.dumps, ours))
+    as_it_is = install and sorted(json.dumps(o, sort_keys=True) for o in there) == sorted(json.dumps(o, sort_keys=True) for o in ours)
     for event in list(hooks) if not as_it_is else []:
         for group in hooks[event]:
             group["hooks"] = [h for h in group.get("hooks", []) if SELF not in h.get("command", "")]
@@ -1965,7 +1973,9 @@ def prepared():
     source = read(os.path.abspath(__file__))
     python = next((p for p in ("/usr/bin/python3", sys.executable) if os.path.exists(p) and subprocess.run(
         [p, "-c", "import sys; sys.exit(sys.version_info < (3, 6))"], stderr=subprocess.DEVNULL).returncode == 0), sys.executable)
-    path = "%s.%d.new" % (os.path.realpath(SELF), os.getpid())
+    folder, name = os.path.split(os.path.realpath(SELF))
+    clear_away(folder, re.escape(name) + r"\.\d+\.new")
+    path = os.path.join(folder, "%s.%d.new" % (name, os.getpid()))
     replace(path, "#!%s -I\n" % python + source.split("\n", 1)[1])
     os.chmod(path, 0o700)
     return path
