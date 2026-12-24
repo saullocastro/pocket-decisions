@@ -1230,6 +1230,7 @@ void main() {
       d.setDraft(d.projects.single, Pending.message, null, 'Go on.');
       await t.pumpAndSettle();
       await tap(t, find.text('Bridge monitoring'));
+      expect(find.textContaining('Your prompt'), findsNothing);
       await tap(t, find.text('Write to Claude'));
       await tap(t, find.text('Don\'t send'));
       expect(d.outbox, isEmpty);

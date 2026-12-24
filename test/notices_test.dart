@@ -160,7 +160,7 @@ void main() {
         }
         final told = (await Store.told()).told;
         expect(told, hasLength(6));
-        expect(told, contains('m1/bridge/turn/t9'));
+        expect(told, containsAll(['m1/bridge/turn/t9', 'm1/bridge/turn/t8']));
         fake.projects = [];
         await look();
         expect((await Store.told()).told, isEmpty);

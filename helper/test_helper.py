@@ -1187,7 +1187,7 @@ class Typing(Helper):
 
     def older(self):
         """What types into the session is of another helper, which took over from this one's."""
-        self.put(".pocket-decisions/sessions/s1.watcher", "1 2026-12-22T09:00:00Z"); time.sleep(0.4)
+        self.until(lambda: self.got(".pocket-decisions/sessions/s1.watcher")); self.put(".pocket-decisions/sessions/s1.watcher", "1 2026-12-22T09:00:00Z"); time.sleep(0.4)
     def watcher(self): return self.got(".pocket-decisions/sessions/s1.watcher").split()
 
     def test_a_newer_helper_takes_over_in_the_sessions_that_are_open(self):
@@ -1197,7 +1197,9 @@ class Typing(Helper):
         self.assertEqual(self.got("sent").strip(), MESSAGE); self.listed(); time.sleep(0.3); self.assertEqual(self.watcher()[0], one[0])  # and no other one after it
 
     def test_installing_it_is_enough(self):
-        self.begin(); self.older(); self.assertEqual(self.run_("install", "--yes")[0], 0); self.until(lambda: len(self.watcher()) == 3); one = self.watcher()
+        self.begin(); self.older(); self.assertEqual(self.run_("install", "--yes")[0], 0); end = time.time() + 10
+        while len(self.watcher()) != 3 and time.time() < end: time.sleep(0.05)  # not until(): it asks for the overview
+        one = self.watcher(); self.assertEqual(len(one), 3)
         self.app(**self.answer()); self.until(lambda: self.got("sent")); self.assertEqual(self.watcher()[0], one[0])
 
     def test_the_line_of_a_message_since_taken_back(self):
@@ -1219,8 +1221,9 @@ class Typing(Helper):
         self.until(lambda: self.got("sent")); self.until(lambda: not self.listed()["trouble"])
 
     def test_our_own_line_left_at_the_prompt(self):
-        self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.app(**self.answer()); self.until(lambda: self.stands()[0])
-        self.put("prompt", self.got("sent").strip()); self.until(lambda: self.got("sent").count("\n") == 2)
+        # Long enough that it isn't typed again just as it is put there.
+        self.env["POCKET_DECISIONS_AGAIN"] = "3"; self.begin(); self.app(**self.answer()); self.until(lambda: self.got("sent"))
+        self.put("prompt", self.got("sent").strip()); self.until(lambda: self.got("sent").count("\n") == 2); self.assertEqual(len(set(self.got("sent").splitlines())), 1)
 
     def test_moved_to_the_agent_view(self):
         self.begin(); path = self.home + "/.pocket-decisions/sessions/s1.json"

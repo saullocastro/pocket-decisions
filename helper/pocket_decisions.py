@@ -1430,6 +1430,8 @@ def take_over(program):
             p = subprocess.Popen([sys.executable, "-I", program, "hook", "wait"], env=env, cwd="/", stdin=subprocess.PIPE,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             with p.stdin:
+                # For it, so that the next overview doesn't start another one meanwhile.
+                replace(session_path(s["id"], ".watcher"), "%d %s %s" % (p.pid, now(), version()))
                 p.stdin.write(json.dumps({"session_id": s["id"], "claude": s["pid"]}).encode())
         except (Trouble, OSError) as e:
             log("wait", e)
