@@ -31,7 +31,9 @@ MAIN = "QUESTION_TO_AUTHOR.md"
 NAME = re.compile(r"QUESTION_TO_AUTHOR(\.[\w-]+)?\.md")
 ID = re.compile(r"[a-z0-9]{6,32}")
 REPLIES = ("agree", "explain", "custom")
+WORK = ("going on", "paused", "finished")
 NOTE_LIMIT = 6000
+SAID_LIMIT = 4000  # of Claude's last message, for the app
 FILE_LIMIT = 1000000
 
 
@@ -49,6 +51,12 @@ def short(text, limit):
 NEEDED = ("blocking", "soon", "whenever")
 FIELDS = {"needed", "meanwhile", "follows"}
 B = r"[*_]{0,2}"  # bold or italic marks, allowed around any label
+
+
+def short_text(text, limit):
+    """Its beginning, with its lines as they are."""
+    text = text.strip()
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "\u2026"
 
 
 class Fence:
@@ -497,6 +505,21 @@ class Project:
         found = [dict(a, typed=load(self.path("typed", a["id"]), {})) for a in found if a and not load(self.path("closed", a["id"]))]
         return sorted(found, key=lambda a: a["received"])
 
+    def last_message(self):
+        """The author's newest message that Claude has read."""
+        newest = None
+        try:
+            names = os.listdir(self.path("asks"))
+        except OSError:
+            names = []
+        for name in names:
+            a = load(self.path("asks", name)) if name.endswith(".json") else None
+            if a and a["kind"] == "message" and (not newest or a["received"] > newest["received"]):
+                closed = load(self.path("closed", a["id"]))
+                if closed and closed["how"] == "received":
+                    newest = dict(a, read=closed["at"])
+        return newest and {k: newest[k] for k in ("id", "note", "at", "read")}
+
     def close(self, id, how, what=""):
         if not load(self.path("closed", id)):
             save(self.path("closed", id), {"how": how, "what": what, "at": now()})
@@ -571,6 +594,17 @@ def answers(project):
     """The answers still to be carried out, for Claude: new ones first, and no
     more than it is shown of a command's output."""
     parts, told, size = [], [], 0
+    mail = [a for a in project.asks() if a["kind"] == "message"]
+    if mail:
+        # First, and also when the file can't be read: they don't depend on it.
+        some = mail[:3]
+        say("The author wrote to you in the Pocket Decisions app; the quoted lines are their own words. Act on it as if they had typed it here.\n\n"
+            + "\n\n".join(quoted(a["note"]) for a in some)
+            + ("\n\nThere are %d more: run this again after these." % (len(mail) - len(some)) if mail[3:] else ""))
+        for a in some:  # once it is really out
+            project.close(a["id"], "received")
+        if mail[3:]:
+            return
     questions = readable(project)
     pending = sorted(project.open_answers(questions), key=lambda a: bool(a["delivered"]))
     for a in pending:
@@ -602,7 +636,9 @@ def answers(project):
         told.append(a["id"])
         size += len(text)
     if not parts:
-        return say("No answers to carry out.")
+        return None if mail else say("No answers to carry out.")
+    if mail:
+        say("")
     say("The author answered questions from %s, in the Pocket Decisions app. The quoted lines after \"Their answer\" and \"Their note\" are their own words.\n\n"
         % project.file + "\n\n".join(parts))
     for id in told:  # once it is really out
@@ -721,6 +757,30 @@ def noted(session, name):
             return json.load(f).get(name) or "" if session.get("host") == socket.gethostname() else None
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         return None
+
+
+DOING = {"busy": "working", "shell": "background", "waiting": "asking", "idle": "idle"}
+
+
+def doing(session):
+    """What the session is doing, since when, and a mark of its last turn. Its
+    hooks tell when a turn starts and ends, but not that a command or an agent
+    goes on in the background after it, nor that a dialog is open: that,
+    Claude Code notes for itself."""
+    last = load(session_path(session["id"], ".last"), {})
+    state, since = session.get("state"), session.get("since")
+    if state in ("moved", "ended") or not alive(session):
+        return state, since, None
+    noticed = DOING.get(noted(session, "status"))
+    if noticed:
+        state, at = noticed, noted(session, "statusUpdatedAt")
+        if isinstance(at, (int, float)):
+            since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at / 1000))
+    elif state == "idle" and last.get("jobs"):  # an older version, or another machine
+        state = "background"
+    if state == "idle" and last.get("wakes"):
+        state = "later"
+    return state, since, (last.get("at") if state != "asking" else None) or since
 
 
 def goes_on(session, other):
@@ -870,12 +930,13 @@ def own_project(session, starting=False):
 
 # ------------------------------------------------------------------- hooks
 
-ABOUT = """%(first)sQuestions for the author of this project go in %(file)s, which they read and answer on their phone. Ask there whatever needs their decision, one decision per question, and go on with what doesn't depend on it. The layout:
+ABOUT = """%(first)sQuestions for the author of this project go in %(file)s, which they read and answer on their phone. Ask there whatever needs their decision, one decision per question, and go on with what doesn't depend on it. When you end a turn, let 'now:' and 'work:' in its top part say how things stand: the author goes by them, and by your last message, to tell you how to go on. The layout:
 
 ---
 format: 1
 project: <name>
 now: <what you are doing, in one line; keep it up to date>
+work: going on | paused | finished
 ---
 
 ## Q1: <a question that makes sense on its own in a list>
@@ -890,7 +951,7 @@ now: <what you are doing, in one line; keep it up to date>
 
 Recommendation: A, because <reason>
 
-Leave out the options for an open question; the recommendation is always there. The author answers in the Pocket Decisions app, which then types a line into this session for them, asking you to read the answers with:
+Leave out the options for an open question; the recommendation is always there. The author answers, and may write to you, in the Pocket Decisions app, which then types a line into this session for them, asking you to read that with:
 %(command)s answers
 
  Numbers are never used again: look in %(decided)s too. Never remove a question by hand. When it is settled, run one of:
@@ -1030,6 +1091,9 @@ PROMPTS = {
                "Bring the questions file for Pocket Decisions up to date.",
                "Go through %(file)s: add every decision you now need from the author, correct what has changed since, close what is settled, and renew the 'now:' line."),
 }
+# A message of the author's own is read with the answers command, as answers are.
+MESSAGE = "I wrote to you in Pocket Decisions: read my message and act on it."
+LINES = dict({kind: v[1] for kind, v in PROMPTS.items()}, message=MESSAGE)
 CHECK = " Then run this, and mend what it reports: "
 
 
@@ -1041,7 +1105,7 @@ def prompt_text(kind, file):
 
 def ours(text):
     """Whether this line, without spaces, is one that is typed here."""
-    return (text in [squeezed(v[1]) for v in PROMPTS.values()]
+    return (text in [squeezed(v) for v in LINES.values()]
             or bool(re.fullmatch("Q[Q0-9,and]+".join(re.escape(squeezed(part)) for part in LINE.split("%s")), text)))
 
 
@@ -1073,9 +1137,9 @@ def on_prompt(data):
     # One that seemed to have moved, but is used again.
     project = own_project(session, starting=before.get("state") == "moved")
     typed = squeezed(str(data.get("prompt", "")))
-    kind = next((k for k in PROMPTS if squeezed(PROMPTS[k][1]) == typed), None)
+    kind = next((k for k in LINES if squeezed(LINES[k]) == typed), None)
     texts = []
-    if folder_of(session["dir"]) and (kind or session.get("introduced") != told_of(project)):
+    if folder_of(session["dir"]) and (kind in PROMPTS or session.get("introduced") != told_of(project)):
         texts.append(introduction(session, project, kind in ("convert", "mend")))
     if ours(typed):
         asks = [a for a in project.asks() if a["kind"] == kind] if project else []
@@ -1084,9 +1148,10 @@ def on_prompt(data):
             say(json.dumps({"decision": "block", "reason": "Pocket Decisions typed this, but it is not for this session. Please delete it from the prompt."}))
             update_session(data, state="idle")
             return
-        for a in asks:
+        for a in asks if kind in PROMPTS else []:
             project.close(a["id"], "received")
-        texts.append(prompt_text(kind, project.file) if kind else "To read them: " + command(project.file, "answers"))
+        texts.append(prompt_text(kind, project.file) if kind in PROMPTS
+                     else "To read %s: " % ("it" if kind else "them") + command(project.file, "answers"))
     context("UserPromptSubmit", "\n\n".join(texts))
     if texts:
         update_session(data, introduced=told_of(project))
@@ -1116,6 +1181,10 @@ def on_edit(data):
 
 def on_stop(data):
     session = update_session(data)
+    said = data.get("last_assistant_message")
+    save(session_path(data["session_id"], ".last"), {
+        "text": short_text(said if isinstance(said, str) else "", SAID_LIMIT), "at": now(),
+        "jobs": len(data.get("background_tasks") or []), "wakes": len(data.get("session_crons") or [])})
     project = own_project(session)
     if project and not data.get("stop_hook_active"):
         head, questions, problems = project.questions()
@@ -1291,7 +1360,7 @@ def announce(project, pane, new):
     line = next((a["typed"]["line"] for a in new if a["typed"].get("line") and squeezed(a["typed"]["line"]) == at), None)
     if line:  # typed before, but not sent
         new = [a for a in new if a["typed"].get("line") == line]
-    elif ours(at) and at not in [squeezed(v[1]) for v in PROMPTS.values()]:  # about an answer that a newer one has replaced
+    elif ours(at) and at not in [squeezed(v) for v in LINES.values()]:  # about an answer that a newer one has replaced
         new, line = [a for a in new if not a.get("kind")], at
     if at and not (line and new):
         return "something is written at Claude's prompt"
@@ -1312,7 +1381,7 @@ def announce(project, pane, new):
             raise Trouble("typed three times, but it doesn't show in the session; have a look at it")
         if new[0].get("kind"):
             new = [a for a in new if a.get("kind") == new[0]["kind"]]
-            line = PROMPTS[new[0]["kind"]][1]
+            line = LINES[new[0]["kind"]]
         else:
             names = [a["question"] for a in new]
             line = LINE % (", ".join(names[:-1]) + (" and " if names[:-1] else "") + names[-1])
@@ -1448,15 +1517,17 @@ def summary(folder, project, sessions, silent=False):
     owner = [s for s in there if s["id"] == info.get("owner")]
     running = [s for s in owner or there if s.get("state") != "moved" and (owner or s.get("introduced") != "other" or not exists)]
     result = {"key": project.key, "folder": folder, "file": project.file, "name": os.path.basename(folder), "status": "missing", "prompt": "start",
-              "questions": [], "recent": [], "problems": [], "asks": [], "trouble": None, "session": None, "silent": silent and not running}
+              "questions": [], "recent": [], "problems": [], "asks": [], "message": None, "work": None, "trouble": None, "session": None, "silent": silent and not running}
     if sessions:
         s = max(running or there or sessions, key=lambda s: (s["id"] == info.get("owner"), s.get("since", "")))
-        place = load(session_path(s["id"], ".where"), {})
+        place, last = load(session_path(s["id"], ".where"), {}), load(session_path(s["id"], ".last"), {})
+        state, since, turn = doing(s)
         result["session"] = {"host": s.get("host"), "dir": s.get("dir"), "zellij": place.get("zellij"), "tab": place.get("tab"),
-                             "running": alive(s), "state": s.get("state"), "since": s.get("since")}
+                             "running": alive(s), "state": state, "since": since, "turn": turn, "asks": state == "asking" and short(str(noted(s, "waitingFor") or ""), 80) or None,
+                             "last": {k: last.get(k) for k in ("text", "at")} if last.get("text") else None}
     try:
         head, questions, problems = project.questions()
-        result.update(name=head.get("project") or result["name"], topic=head.get("topic"), now=head.get("now"),
+        result.update(name=head.get("project") or result["name"], topic=head.get("topic"), now=head.get("now"), work=head.get("work", "").lower() if head.get("work", "").lower() in WORK else None,
                       changed=int(os.stat(project.file).st_mtime) if exists else None, problems=[m for _, m in sorted(problems)])
         everything = project.answers(questions)
         standing = {a["question"]: a for a in everything if not a["closed"]}
@@ -1467,7 +1538,8 @@ def summary(folder, project, sessions, silent=False):
         result["status"], result["prompt"] = (("problems", "mend") if project.gone else ("missing", "start") if not exists
                                               else ("older", "convert") if not head.get("format")
                                               else ("problems", "mend") if problems else ("ok", None))
-        result["asks"] = [{"id": a["id"], "kind": a["kind"], "at": a["at"], "typed": bool(a["typed"].get("sent"))} for a in project.asks()]
+        result["asks"] = [{"id": a["id"], "kind": a["kind"], "note": a.get("note"), "at": a["at"], "typed": bool(a["typed"].get("sent"))} for a in project.asks()]
+        result["message"] = project.last_message()
         if result["asks"] or any(not a["delivered"] for a in standing.values()):
             result["trouble"] = info.get("trouble")
             if not running:
@@ -1496,7 +1568,7 @@ def overview(_):
     # Where Claude runs, but in none of the projects.
     places = {os.path.realpath(s["dir"]) for s in everyone() if alive(s)} | set(silent)
     elsewhere = sorted(d for d in places if not folder_of(d) and not unfit(d))
-    return {"host": socket.gethostname(), "time": now(), "projects": found, "elsewhere": elsewhere}
+    return {"host": socket.gethostname(), "time": now(), "projects": found, "elsewhere": elsewhere, "can": ["message"]}
 
 
 def browse(request):
@@ -1549,9 +1621,14 @@ def ask(request):
     project = Project.by_key(request.get("project"))
     if not project:
         return {"error": "no such project"}
-    a = {k: request.get(k, "") for k in ("id", "kind", "at")}
-    if not all(isinstance(v, str) for v in a.values()) or not ID.fullmatch(a["id"]) or a["kind"] not in PROMPTS:
+    a = {k: request.get(k, "") for k in ("id", "kind", "at", "note")}
+    if not all(isinstance(v, str) for v in a.values()) or not ID.fullmatch(a["id"]) or a["kind"] not in LINES:
         return {"error": "not a valid prompt"}
+    a["note"] = a["note"].strip()
+    if (a["kind"] == "message") != bool(a["note"]):
+        return {"error": "not a valid message"}
+    if len(a["note"]) > NOTE_LIMIT:
+        return {"error": "the message is longer than %d characters" % NOTE_LIMIT}
     path = project.path("asks", a["id"] + ".json")
     if not load(path):
         save(path, dict(a, received=time.time()))

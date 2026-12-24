@@ -477,6 +477,44 @@ class Projects(Helper):
         self.assertIn("One decision per question".lower(), text.lower()); self.assertIn("Keep the meaning of every open question", text); self.assertIn("check", text)
         self.assertEqual(self.listed()["asks"], []); self.assertEqual(self.result(a), {"result": "stored"}); self.assertEqual(self.listed()["asks"], [])
 
+    MESSAGE = "I wrote to you in Pocket Decisions: read my message and act on it."
+
+    def write_to(self, id, note, **more): return self.result(dict({"op": "ask", "project": self.listed()["key"], "id": id, "kind": "message", "note": note, "at": "2026-12-24T09:00:00Z"}, **more))
+
+    def test_a_message(self):
+        self.assertIn("message", self.app(op="list")["can"]); self.assertNotIn("message", [p["kind"] for p in self.app(op="prompts")["prompts"]])
+        self.assertEqual([self.write_to("msg001", " Go on with the paper.\n\nFigures first. ")] * 2, [{"result": "stored"}] * 2)
+        for bad in (("msg002", " "), ("msg002", "x" * 6001), ("msg002", 5), ("../x", "x")): self.assertIn("error", self.write_to(*bad), bad)
+        self.assertIn("error", self.write_to("msg002", "with words", kind="update")); self.assertIn("error", self.write_to("msg002", "x", project="0" * 12))
+        p = self.listed(); self.assertEqual(([(a["kind"], a["note"]) for a in p["asks"]], p["message"]), ([("message", "Go on with the paper.\n\nFigures first.")], None))
+        # Typed into the session, it only says how to read it.
+        said = self.hook("prompt", prompt=self.MESSAGE)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("answers", said); self.assertNotIn("paper", said); self.assertEqual(len(self.listed()["asks"]), 1)
+        out = self.run_("answers")[1]; self.assertIn("> Go on with the paper.\n>\n> Figures first.", out); self.assertIn("as if they had typed it", out); self.assertNotIn("No answers", out)
+        p = self.listed(); self.assertEqual((p["asks"], p["message"]["note"], p["message"]["at"]), ([], "Go on with the paper.\n\nFigures first.", "2026-12-24T09:00:00Z"))
+        self.assertEqual(self.run_("answers")[1], "No answers to carry out.\n"); self.assertEqual(self.hook("prompt", prompt=self.MESSAGE)["decision"], "block")
+        # Sent again, as its reply got lost, it isn't there twice. A newer one takes its place.
+        self.write_to("msg001", "Go on with the paper.\n\nFigures first."); self.assertEqual(self.listed()["asks"], [])
+        self.write_to("msg003", "Stop."); self.app(op="cancel", project=p["key"], id="msg003"); self.assertEqual(self.listed()["message"]["id"], "msg001")
+        self.write_to("msg004", "Stop now."); self.run_("answers"); self.assertEqual(self.listed()["message"]["note"], "Stop now.")
+
+    def test_messages_and_answers_are_read_together(self):
+        for i in range(4): self.write_to("msg00%d" % i, "Message %d." % i)
+        self.app(**self.answer(note="only for 2025")); out = self.run_("answers")[1]
+        self.assertIn("> Message 2.", out); self.assertNotIn("Message 3", out); self.assertIn("1 more", out); self.assertNotIn("2025", out)
+        self.assertFalse(self.listed()["questions"][0]["answer"]["delivered"])
+        out = self.run_("answers")[1]; self.assertLess(out.index("> Message 3."), out.index("> only for 2025")); self.assertTrue(self.listed()["questions"][0]["answer"]["delivered"])
+
+    def test_a_message_when_the_file_is_broken_or_missing(self):
+        self.write(EXAMPLE + "\n```\n"); self.write_to("msg001", "Mend it, please."); code, out, err = self.run_("answers")
+        self.assertIn("> Mend it, please.", out); self.assertEqual(code, 1); self.assertIn("Mend ", err); self.assertEqual(self.listed()["asks"], [])
+        os.unlink(self.file); self.write_to("msg002", "Start."); self.assertIn("> Start.", self.run_("--file", self.file, "answers")[1])
+
+    def test_how_the_work_stands(self):
+        self.assertEqual(self.listed()["work"], "going on")
+        for said, work in (("Finished", "finished"), ("paused", "paused"), ("nearly there", None), ("", None)):
+            self.write(EXAMPLE.replace("work: going on", "work: " + said)); self.assertEqual((self.listed()["work"], self.listed()["problems"]), (work, []))
+
     def test_taking_a_prompt_back(self):
         key = self.listed()["key"]; self.app(op="ask", project=key, id="ask001", kind="update", at="")
         self.assertEqual(self.app(op="cancel", project=key, id="ask001")["result"], "cancelled")
@@ -659,6 +697,42 @@ class Sessions(Helper):
         self.hook("prompt"); self.assertEqual(self.state("s1"), "working"); self.assertTrue(self.owns("s1"))
     def note(self, **said):
         os.makedirs(self.home + "/.claude/sessions", exist_ok=True); self.write(json.dumps(said), self.home + "/.claude/sessions/%d.json" % os.getpid())
+
+    def stands(self): p = self.listed()["session"]; return p["state"], p["since"], p["turn"]
+
+    def test_what_it_is_doing(self):
+        """What Claude Code notes of itself counts, not only when a turn starts and ends."""
+        self.alive("s1"); self.hook("prompt"); self.assertEqual(self.stands()[0], "working")
+        self.hook("stop"); state, since, turn = self.stands(); self.assertEqual((state, turn), ("idle", since))
+        at = dict(statusUpdatedAt=1798101613140)
+        for status, state in (("busy", "working"), ("shell", "background"), ("idle", "idle")):
+            self.note(status=status, **at); self.assertEqual(self.stands()[:2], (state, "2026-12-24T08:40:13Z"))
+        # The turn is still the same one, but a dialog is news.
+        last = self.home + "/.pocket-decisions/sessions/s1.last"; self.write(json.dumps(dict(json.loads(self.read(last)), at="2026-12-24T08:00:00Z")), last)
+        self.assertEqual(self.stands()[2], "2026-12-24T08:00:00Z"); self.assertIsNone(self.listed()["session"]["asks"])
+        self.note(status="waiting", waitingFor="dialog open", **at); self.assertEqual(self.stands(), ("asking",) + ("2026-12-24T08:40:13Z",) * 2)
+        self.assertEqual(self.listed()["session"]["asks"], "dialog open")
+        # Something new, or nothing: then it is as the hooks said.
+        for odd in (dict(status="dancing"), dict(status=5), {}, dict(status="idle", statusUpdatedAt="?")): self.note(**odd); self.assertEqual(self.stands()[0], "idle", odd)
+        self.hook("end"); self.note(status="busy"); self.assertEqual((self.listed()["session"]["running"], self.stands()[0], self.stands()[2]), (False, "ended", None))
+
+    def test_what_goes_on_after_the_turn(self):
+        self.alive("s1"); job = {"id": "b1", "type": "shell", "status": "running"}
+        self.hook("stop", background_tasks=[job]); self.assertEqual(self.stands()[0], "background")
+        self.note(status="idle"); self.assertEqual(self.stands()[0], "idle")  # Claude Code knows better
+        self.hook("stop", background_tasks=[], session_crons=[{"id": "c1"}]); self.assertEqual(self.stands()[0], "later")
+        self.note(status="busy"); self.assertEqual(self.stands()[0], "working")
+        self.hook("stop"); self.note(status="idle"); self.assertEqual(self.stands()[0], "idle")
+
+    def test_the_last_message(self):
+        self.alive("s1"); self.assertIsNone(self.listed()["session"]["last"]); self.hook("stop"); self.assertIsNone(self.listed()["session"]["last"])
+        self.hook("stop", last_assistant_message=" Done:\n\n- all 30 files \n"); last = self.listed()["session"]["last"]
+        self.assertEqual((last["text"], last["at"]), ("Done:\n\n- all 30 files", self.stands()[2]))
+        self.hook("stop", last_assistant_message="x" * 5000); text = self.listed()["session"]["last"]["text"]; self.assertEqual((len(text), text[-2:]), (4000, "x\u2026"))
+        self.hook("stop", last_assistant_message=None); self.assertIsNone(self.listed()["session"]["last"])
+        # Also when it ends its turn with a mistake in the file.
+        self.write(EXAMPLE.replace("Recommendation: C, because", "It is C, because")); self.assertEqual(self.hook("stop", last_assistant_message="Hm.")["decision"], "block")
+        self.assertEqual(self.listed()["session"]["last"]["text"], "Hm.")
 
     def test_another_terminal_went_to_the_agent_view(self):
         self.alive("s1"); self.note(); self.background("fork", source="fork"); self.assertNotEqual(self.state("s1"), "moved")
@@ -1174,6 +1248,12 @@ h.log("wait", Exception("e")); print(os.path.exists(h.HOME)); os.rename(h.HOME +
         first, second = self.got("sent").splitlines()
         self.assertEqual(first, "Bring the questions file for Pocket Decisions up to date."); self.assertIn("I answered Q12", second)
         self.assertTrue(self.listed()["asks"][0]["typed"])
+
+    def test_a_message_is_typed_as_an_answer_is(self):
+        self.begin(); self.put("prompt", "busy"); ask = lambda id, note: self.app(op="ask", project=self.listed()["key"], id=id, kind="message", note=note, at="")
+        ask("msg001", "Go on."); ask("msg002", "And the figures."); time.sleep(0.5); self.assertEqual(self.got("sent"), ""); self.put("prompt", "")
+        self.until(lambda: all(a["typed"] for a in self.listed()["asks"])); time.sleep(0.4)
+        self.assertEqual(self.got("sent"), "I wrote to you in Pocket Decisions: read my message and act on it.\n")
 
     def test_a_background_session(self):
         self.script("pane", '#!/bin/sh\n"$HOME/claude" --bg-pty-host\n')
