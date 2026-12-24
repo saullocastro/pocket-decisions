@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' show TextField;
 import 'package:pocket_decisions/services/background.dart';
 import 'package:pocket_decisions/services/link.dart';
+import 'package:pocket_decisions/version.dart';
 
 import '../test/fake.dart';
 
@@ -153,7 +154,25 @@ void main() {
     await shot('11-browse');
     await tester.pageBack();
     await tester.pumpAndSettle();
-    fake.error = KeyRefused(lab);
+    fake.release = '0.1.0';
+    await d.syncAll();
+    await shot('22-older-helper');
+    fake.reply = (r) => r['op'] != 'renew'
+        ? null
+        : {
+            'result': 'asks',
+            'path': '/home/ada/.claude/settings.json',
+            'change': '--- now\n+++ then\n@@ -40,2 +40,12 @@\n       }\n+    ],\n+    "SubagentStop": [\n+      {\n+        "hooks": [\n'
+                '+          {\n+            "type": "command",\n+            "command": "/home/ada/.pocket-decisions/bin/pocket-decisions hook stop"\n+          }\n+        ]\n+      }\n     ]\n',
+          };
+    await tester.tap(find.text('Renew'));
+    await shot('23-renewing');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    fake
+      ..reply = null
+      ..release = helperRelease
+      ..error = KeyRefused(lab);
     await d.syncAll();
     await shot('12-refused');
     await tester.tap(find.text('Set up'));

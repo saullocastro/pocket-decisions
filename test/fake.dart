@@ -9,6 +9,7 @@ import 'package:pocket_decisions/services/decisions.dart';
 import 'package:pocket_decisions/services/link.dart';
 import 'package:pocket_decisions/services/notices.dart';
 import 'package:pocket_decisions/services/store.dart';
+import 'package:pocket_decisions/version.dart';
 import 'package:pocket_decisions/widgets/lock_gate.dart';
 
 /// Made-up projects, in the helper's own words.
@@ -48,7 +49,8 @@ Map<String, dynamic> stopped({String state = 'idle', String turn = 't1', String?
 class FakeMachine implements Link {
   List<Map<String, dynamic>> projects = [];
   List<String> elsewhere = [];
-  bool takesMessages = true;
+  bool takesMessages = true, renews = true;
+  String? release = helperRelease;
   final List<Map<String, dynamic>> asked = [];
   LinkError? error;
 
@@ -64,7 +66,7 @@ class FakeMachine implements Link {
     if (error != null) throw error!;
     if (reply?.call(request) case final r?) return r;
     return switch (request['op']) {
-      'list' => {'version': 1, 'host': 'node12', 'projects': projects, 'elsewhere': elsewhere, if (takesMessages) 'can': ['message']},
+      'list' => {'version': 1, 'host': 'node12', 'projects': projects, 'elsewhere': elsewhere, if (takesMessages) 'can': ['message', if (renews) 'renew'], 'release': ?release},
       'answer' || 'ask' => {'version': 1, 'result': 'stored'},
       'cancel' => {'version': 1, 'result': 'cancelled'},
       'add' || 'remove' => {'version': 1, 'result': 'chosen'},

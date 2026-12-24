@@ -136,6 +136,85 @@ class MachineNotice extends StatelessWidget {
   }
 }
 
+/// Says when a machine's helper is older than the app's, and renews it.
+class HelperNotice extends StatelessWidget {
+  const HelperNotice(this.machine, {super.key, this.setup = true, this.always = false});
+
+  final Machine machine;
+
+  /// Whether to offer the setup screen.
+  final bool setup;
+
+  /// Also without a connection, where nothing else says what is missing.
+  final bool always;
+
+  Future<void> _renew(BuildContext context, Decisions decisions) async {
+    try {
+      final change = await decisions.renew(machine);
+      if (change != null) {
+        if (!context.mounted || !await _agrees(context, change)) return;
+        final other = await decisions.renew(machine, seen: change);
+        if (other != null) throw LinkError('The settings on ${machine.title} changed just now. Try again.');
+      }
+      if (context.mounted) snack(context, 'The helper on ${machine.title} is renewed. Your sessions can stay open.');
+    } on LinkError catch (e) {
+      if (context.mounted) snack(context, 'Not renewed. ${e.message}');
+    }
+  }
+
+  Future<bool> _agrees(BuildContext context, SettingsChange c) async =>
+      await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Change Claude Code\'s settings?'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('The new helper needs this in ${c.path} on ${machine.title}. The settings as they are now are kept beside the helper.'),
+                const SizedBox(height: 12),
+                SelectableText(c.change.trimRight(), style: const TextStyle(fontFamily: 'monospace', fontSize: 11)),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Change and renew')),
+          ],
+        ),
+      ) ??
+      false;
+
+  @override
+  Widget build(BuildContext context) {
+    final decisions = DecisionsScope.of(context), s = decisions.state(machine.id), o = s.overview;
+    // Without a connection it can't be renewed, and may have been already.
+    if (o == null || !o.outdated || s.error != null && !always) return const SizedBox.shrink();
+    final busy = decisions.renewing(machine.id);
+    return Notice(
+      icon: Icons.system_update_alt,
+      text: busy
+          ? 'Renewing the helper on ${machine.title}…'
+          : o.renews
+          ? 'The helper on ${machine.title} is older than this app. Renewing it takes a few seconds, and your sessions can stay open.'
+          : 'The helper on ${machine.title} is older than this app. Run the two commands of step 1 of the setup there again. '
+                'From then on you can renew it from here.',
+      actions: [
+        if (setup)
+          TextButton(
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute<void>(builder: (_) => MachineSetupScreen(machine: machine)),
+            ),
+            child: Text(o.renews ? 'By hand' : 'Set up'),
+          ),
+        if (o.renews) TextButton(onPressed: busy ? null : () => _renew(context, decisions), child: const Text('Renew')),
+      ],
+    );
+  }
+}
+
 /// For when trying again doesn't help. Says whether it is done.
 Future<bool> eraseUnreadable(BuildContext context) async {
   final sure = await showDialog<bool>(

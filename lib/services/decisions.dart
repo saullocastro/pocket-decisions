@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import '../models/machine.dart';
 import '../models/overview.dart';
 import '../models/pending.dart';
+import '../version.dart';
 import 'link.dart';
 import 'store.dart';
 
@@ -33,6 +34,12 @@ enum Standing {
 
   /// The machine has the answer.
   answered,
+}
+
+/// What renewing the helper would change in Claude Code's settings.
+class SettingsChange {
+  SettingsChange(this.path, this.change);
+  final String path, change;
 }
 
 typedef Entry = ({Machine machine, Project project});
@@ -448,6 +455,32 @@ class Decisions extends ChangeNotifier {
         _changed();
       }
       rethrow;
+    }
+  }
+
+  final Set<String> _renewing = {};
+
+  /// Whether the helper of a machine is being replaced.
+  bool renewing(String machine) => _renewing.contains(machine);
+
+  /// Has a machine's helper fetch the one of this app, and take it instead.
+  /// If Claude Code's settings have to change for it, nothing is done and that
+  /// change returned; it is made once it comes back as [seen]. Null once done.
+  Future<SettingsChange?> renew(Machine m, {SettingsChange? seen}) async {
+    if (!_renewing.add(m.id)) throw LinkError('The helper on ${m.title} is being renewed already.');
+    _changed();
+    final link = _link(m);
+    try {
+      final reply = await link.request({'op': 'renew', 'release': appVersion, 'sha256': helperSha256, if (seen != null) 'seen': seen.change});
+      if (reply['result'] == 'asks') return SettingsChange('${reply['path']}', '${reply['change']}');
+      if (reply['result'] != 'renewed') throw LinkError('${m.title}: ${reply['error'] ?? 'no proper answer'}.');
+      // Of all: some may share a home folder, and with it the helper.
+      await syncAll();
+      return null;
+    } finally {
+      link.close();
+      _renewing.remove(m.id);
+      _changed();
     }
   }
 

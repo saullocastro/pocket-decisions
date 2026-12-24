@@ -221,7 +221,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),
-                  for (final m in decisions.machines) MachineNotice(m),
+                  for (final m in decisions.machines) ...[MachineNotice(m), HelperNotice(m)],
                   if (decisions.unsent() case final left when left.isNotEmpty)
                     Notice(
                       icon: Icons.outbox_outlined,

@@ -100,7 +100,8 @@ class _MachineSetupScreenState extends State<MachineSetupScreen> {
           step(
             '1. Install the helper',
             'The first command only shows what would change in Claude Code\'s settings. The second makes the change. '
-                'With "--allow", Claude may read your answers without asking you each time; leave it out to be asked.',
+                'With "--allow", Claude may read your answers without asking you each time; leave it out to be asked. '
+                'Later versions of the helper can be fetched from the app.',
             [showCommand, installCommand],
           ),
           step(
@@ -108,6 +109,7 @@ class _MachineSetupScreenState extends State<MachineSetupScreen> {
             'Adds this phone\'s key, for the helper only: it can\'t open a shell there.',
             [_line],
           ),
+          HelperNotice(m, setup: false),
           Text('3. Check', style: text.titleMedium),
           const SizedBox(height: 8),
           if (e != null && !s.busy) MachineNotice(m, setup: false),

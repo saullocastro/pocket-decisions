@@ -1,7 +1,7 @@
 name: pocket_decisions
 description: Answer your Claude Code sessions' questions from your phone.
 publish_to: none
-version: 0.3.0+6
+version: 0.4.0+7
 
 environment:
   sdk: '>=3.13.0 <4.0.0'
@@ -25,6 +25,7 @@ dependencies:
   flutter_local_notifications: ^23.2.0
 
 dev_dependencies:
+  crypto: any
   flutter_launcher_icons: ^0.14.4
   # Tests stand in for the phone's storage.
   flutter_secure_storage_platform_interface: any

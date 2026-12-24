@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 /// Shows the little markup that questions use: paragraphs, headings,
-/// lists, code and bold text. Anything else is shown as it was written.
+/// lists, code, bold and italic text. Anything else is shown as it was written.
 class Prose extends StatelessWidget {
   const Prose(this.text, {super.key, this.style});
 
@@ -96,17 +96,23 @@ class Prose extends StatelessWidget {
       .where((l) => !RegExp(r'^\s*(`{3,}|~{3,}|\|?[\s|:-]*$)').hasMatch(l))
       .map((l) => l.trim().replaceFirst(RegExp(r'^#+\s+'), ''))
       .join(' ')
-      .replaceAll(RegExp(r'`|\*\*'), '');
+      .replaceAll(RegExp(r'`|\*\*'), '')
+      .replaceAllMapped(RegExp(_italic), (m) => m[1]!);
 
-  /// Bold and `code` within a line.
+  /// Not a product, as in 2 * 3 * 4, nor names of files, as in *.py and *.md.
+  static const _italic = r'(?<![\w*])\*(?![\s*])([^*`]+)(?<!\s)\*(?![\w*])';
+
+  /// Bold, italic and `code` within a line.
   static TextSpan inline(String text, TextStyle? base) {
     final spans = <TextSpan>[];
     var end = 0;
-    for (final m in RegExp(r'`([^`]+)`|\*\*(.+?)\*\*').allMatches(text)) {
+    for (final m in RegExp('`([^`]+)`|\\*\\*(.+?)\\*\\*|$_italic').allMatches(text)) {
       if (m.start > end) spans.add(TextSpan(text: text.substring(end, m.start)));
       spans.add(m.group(1) != null
           ? TextSpan(text: m.group(1), style: const TextStyle(fontFamily: 'monospace'))
-          : TextSpan(text: m.group(2), style: const TextStyle(fontWeight: FontWeight.bold)));
+          : m.group(2) != null
+          ? TextSpan(text: m.group(2), style: const TextStyle(fontWeight: FontWeight.bold))
+          : TextSpan(text: m.group(3), style: const TextStyle(fontStyle: FontStyle.italic)));
       end = m.end;
     }
     if (end < text.length) spans.add(TextSpan(text: text.substring(end)));

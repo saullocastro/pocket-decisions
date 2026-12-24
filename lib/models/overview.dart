@@ -2,6 +2,8 @@
 /// tolerantly: it is made from files that a program wrote.
 library;
 
+import '../version.dart';
+
 String _text(Object? v) => v is String ? v : '';
 String? _maybe(Object? v) => v is String && v.trim().isNotEmpty ? v : null;
 Map<String, dynamic> _map(Object? v) => v is Map ? v.cast<String, dynamic>() : const {};
@@ -254,7 +256,9 @@ class Overview {
       : host = _text(json['host']),
         projects = [for (final p in _maps(json['projects'])) Project(p)],
         elsewhere = _texts(json['elsewhere']),
-        takesMessages = _texts(json['can']).contains('message');
+        takesMessages = _texts(json['can']).contains('message'),
+        renews = _texts(json['can']).contains('renew'),
+        release = _maybe(json['release']);
 
   final Map<String, dynamic> json;
   final String host;
@@ -262,6 +266,25 @@ class Overview {
 
   /// Whether its helper is new enough for messages.
   final bool takesMessages;
+
+  /// Whether its helper can fetch a newer one itself.
+  final bool renews;
+
+  /// The app's release in which its helper changed last, if it says so.
+  final String? release;
+
+  /// Whether the helper there is older than the one of this app.
+  late final bool outdated = _older(release, helperRelease);
+
+  static bool _older(String? one, String other) {
+    List<int> numbers(String v) => [for (final n in v.split('.')) int.tryParse(n) ?? 0];
+    final a = numbers(one ?? '0'), b = numbers(other);
+    for (var i = 0; i < b.length; i++) {
+      final n = i < a.length ? a[i] : 0;
+      if (n != b[i]) return n < b[i];
+    }
+    return false;
+  }
 
   /// Folders where Claude runs, but that are in none of the projects.
   final List<String> elsewhere;

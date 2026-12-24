@@ -52,7 +52,7 @@ async def run(process):
     request = await process.stdin.read()
     helper = await asyncio.create_subprocess_exec(
         sys.executable, HELPER, "app", stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-        env={"HOME": HOME, "PATH": os.environ["PATH"]}, cwd=HOME)
+        env={"HOME": HOME, "PATH": os.path.join(HOME, "bin") + ":" + os.environ["PATH"]}, cwd=HOME)
     out, _ = await helper.communicate(request)
     if there("slow"):
         await asyncio.sleep(3)

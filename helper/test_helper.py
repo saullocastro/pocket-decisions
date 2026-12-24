@@ -1,4 +1,4 @@
-import json, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, time, unittest
+import hashlib, json, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELPER = os.path.join(HERE, "pocket_decisions.py")
@@ -189,6 +189,80 @@ class Helper(unittest.TestCase):
         self.assertEqual(json.loads(self.read(settings)), before)
         self.write("{ // a comment\n}", settings)
         self.assertIn("nothing changed", self.run_("install", "--yes")[2])
+
+
+class Renewing(Helper):
+    """The app has the helper replaced by a newer one, with a stand-in for curl."""
+
+    def setUp(self):
+        super().setUp()
+        os.mkdir(self.home + "/bin"); self.settings = self.home + "/.claude/settings.json"; os.mkdir(self.home + "/.claude")
+        self.write('#!/bin/sh\necho "$@" >> "$HOME/curled"\n[ -e "$HOME/offline" ] && { echo "curl: (6) no such host" >&2; exit 6; }\ncat "$HOME/published"\n', self.home + "/bin/curl")
+        os.chmod(self.home + "/bin/curl", 0o700); self.env["PATH"] = self.home + "/bin:" + self.env["PATH"]
+        self.run_("install", "--allow", "--yes"); self.mine = self.home + "/.pocket-decisions/bin/pocket-decisions"
+        self.before = self.read(self.mine), self.read(self.settings)
+        self.publish()
+
+    def publish(self, *changes):
+        text = self.read(HELPER)
+        for a, b in (('RELEASE = "0.4.0"', 'RELEASE = "9.0.1"'),) + changes:
+            self.assertIn(a, text); text = text.replace(a, b)
+        self.write(text, self.home + "/published"); self.digest = hashlib.sha256(text.encode()).hexdigest()
+    def renew(self, **more):  # asks the helper that is installed, as the phone does
+        r = subprocess.run([self.mine, "app"], input=json.dumps(dict({"op": "renew", "release": "9.0.1", "sha256": self.digest}, **more)).encode(), stdout=subprocess.PIPE, env=self.env, cwd=self.home)
+        r = json.loads(r.stdout.decode()); self.assertEqual(r.pop("version"), 1); return r
+    def unchanged(self):
+        self.assertEqual((self.read(self.mine), self.read(self.settings)), self.before)
+        self.assertEqual([n for n in os.listdir(self.home + "/.pocket-decisions") if n.startswith("new-")], [])
+
+    def test_the_new_one_takes_its_place(self):
+        self.assertEqual(self.app(op="list")["release"], "0.4.0"); self.assertIn("renew", self.app(op="list")["can"])
+        self.assertEqual(self.renew(), {"result": "renewed", "release": "9.0.1"})
+        self.assertIn("https://raw.githubusercontent.com/saullocastro/pocket-decisions/v9.0.1/helper/pocket_decisions.py", self.read(self.home + "/curled"))
+        self.assertIn('RELEASE = "9.0.1"', self.read(self.mine)); self.assertEqual(self.read(self.settings), self.before[1])
+        self.assertEqual(self.read(self.mine).split("\n", 1)[0], self.before[0].split("\n", 1)[0]); self.assertTrue(os.access(self.mine, os.X_OK))
+        self.assertEqual([n for n in os.listdir(self.home + "/.pocket-decisions") if n.startswith("new-")], [])
+        self.assertEqual(self.renew(), {"result": "renewed", "release": "9.0.1"})  # the first reply got lost
+        self.assertIn("newer than the app", self.renew(release="9.0.0")["error"]); self.assertIn("newer than the app", self.renew(release="0.40.0")["error"])
+        self.assertEqual(self.renew(release="10.0.0")["result"], "renewed")
+
+    def test_only_the_file_the_app_knows_of(self):
+        self.assertIn("not the helper that belongs", self.renew(sha256="0" * 64)["error"]); self.unchanged()
+        self.write("import os; os.mkdir('%s/planted')" % self.home, self.home + "/published")
+        self.assertIn("not the helper that belongs", self.renew()["error"]); self.unchanged(); self.assertFalse(os.path.exists(self.home + "/planted"))
+        os.unlink(self.home + "/curled")
+        for more in ({"release": "../../x/main"}, {"release": "main"}, {"release": "9.0.1\n"}, {"release": 9}, {"release": None}, {"release": "9.0"}, {"sha256": "x"}, {"sha256": None}, {"sha256": self.digest + "\n"}):
+            self.assertIn("not a valid release", self.renew(**more)["error"], more)
+        self.assertFalse(os.path.exists(self.home + "/curled")); self.unchanged()
+
+    def test_it_cannot_be_fetched_or_does_not_run(self):
+        self.write("", self.home + "/offline"); self.assertIn("no such host", self.renew()["error"]); self.unchanged(); os.unlink(self.home + "/offline")
+        self.publish(("def renewal():\n", "def renewal(:\n")); self.assertIn("doesn't run here: SyntaxError", self.renew()["error"]); self.unchanged()
+        os.unlink(self.home + "/bin/curl"); os.symlink(sys.executable, self.home + "/bin/python3"); self.env["PATH"] = self.home + "/bin"
+        self.assertIn("no curl", self.renew()["error"]); self.unchanged()
+
+    def test_a_change_to_the_settings_is_shown_first(self):
+        other = json.loads(self.before[1]); other["env"] = {"TOKEN": "secret"}; other["model"] = "x"; other["permissions"]["deny"] = ["Read(x)"]; other["hooks"]["Notification"] = [{"hooks": [{"type": "command", "command": "mine.sh"}]}]
+        self.write(json.dumps(other), self.settings); self.before = self.before[0], self.read(self.settings)
+        self.assertEqual(self.renew()["result"], "renewed"); self.assertEqual(self.read(self.settings), self.before[1])  # only laid out otherwise
+        self.before = self.read(self.mine), self.before[1]
+        self.publish(('("SessionEnd", None, "end", {}),', '("SessionEnd", None, "end", {}),\n    ("SubagentStop", None, "edit", {}),'))
+        asked = self.renew(); self.assertEqual((asked["result"], asked["path"]), ("asks", self.settings)); self.assertIn("SubagentStop", asked["change"]); self.assertNotIn("secret", asked["change"]); self.unchanged()
+        self.assertEqual(self.renew(seen=asked["change"] + "x"), asked); self.unchanged()
+        self.assertEqual(self.renew(seen=asked["change"])["result"], "renewed")
+        now = json.loads(self.read(self.settings)); self.assertIn("SubagentStop", now["hooks"]); self.assertEqual(now["hooks"]["Notification"], other["hooks"]["Notification"]); self.assertEqual({k: now[k] for k in ("env", "model", "permissions")}, {k: other[k] for k in ("env", "model", "permissions")})
+        saved = self.home + "/.pocket-decisions/settings-before/"; self.assertIn(self.before[1], [self.read(saved + n) for n in os.listdir(saved)])
+        self.assertEqual(self.renew()["result"], "renewed")
+        self.write("{ // a comment\n}", self.settings); self.assertIn("nothing changed", self.renew()["error"]); self.assertEqual(self.read(self.settings), "{ // a comment\n}")
+
+    def test_the_settings_are_where_they_were_when_it_was_installed(self):
+        os.makedirs(self.home + "/elsewhere"); self.run_("uninstall", "--yes"); left = self.read(self.settings)
+        self.run_("install", "--yes", env={"CLAUDE_CONFIG_DIR": self.home + "/elsewhere"})
+        self.assertEqual(self.renew()["result"], "renewed"); self.assertEqual(self.read(self.settings), left)
+
+    def test_claude_cannot_do_it(self):
+        bin = self.home + "/.pocket-decisions/bin/pocket-answers"
+        self.assertEqual(subprocess.run([bin, "renewal"], input=b"{}", env=self.env, cwd=self.home, stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode, 1); self.unchanged()
 
 
 class Files(Helper):
@@ -1380,7 +1454,7 @@ h.log("wait", Exception("e")); print(os.path.exists(h.HOME)); os.rename(h.HOME +
         self.begin("../sockets2/abc123"); self.hook("end"); self.until(lambda: self.got("over"))
 
 
-for part in (Files, Projects, Sessions, Typing):
+for part in (Renewing, Files, Projects, Sessions, Typing):
     for name in dir(Helper):  # not all over again
         if name.startswith("test_"): setattr(part, name, None)
 del part  # or its tests are found twice
