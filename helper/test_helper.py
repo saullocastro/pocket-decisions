@@ -775,6 +775,10 @@ class Sessions(Helper):
         self.hook("start", source="clear"); self.alive("s1"); self.assertEqual(self.stands()[0], "opened")
         self.hook("stop", last_assistant_message="Carried out."); self.assertEqual(self.stands()[0], "idle"); self.assertTrue(self.stands()[2])
 
+    def test_a_first_turn_that_was_interrupted(self):
+        self.hook("start", source="startup"); self.alive("s1"); self.note(status="idle", statusUpdatedAt=1798101613140); self.assertEqual(self.stands()[::2], ("opened", None))
+        self.hook("prompt"); self.note(status="idle", statusUpdatedAt=1798101813140); self.assertEqual(self.stands()[0], "idle"); self.assertTrue(self.stands()[2])
+
     def test_one_that_was_only_opened(self):
         for source in ("startup", "clear"):
             self.hook("end"); self.hook("start", session="s2", source=source); self.alive("s2"); self.assertEqual(self.stands()[::2], ("opened", None))
