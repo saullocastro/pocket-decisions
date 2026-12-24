@@ -1955,7 +1955,7 @@ void main() {
       for (final s in [
         '2 * 3 * 4', 'a*b*c', 'x *= 2, y *= 3', 'only *one', '*.py and *.md', '*.py,*.md', //
         'src/*.py and lib/*.py', '/data/*/raw and /data/*/clean', 'SELECT *, a.* FROM t', 'rm run_* and test_*',
-        'src/**/*.py and lib/**/*.py', '**/*.py and **/*.md', 'src/** and lib/**', '2 ** 3 ** 4', '2**3**4', //
+        'src/**/*.py and lib/**/*.py', '**/*.py and **/*.md', 'src/** and lib/**', '2 ** 3 ** 4', '2**3**4', 'skip **/node_modules/**', '**/a/** and **/dist/**', '**/tests and src/** too', //
         'rm *a*b', 'rm data/*old logs/run*', '**a**b', '**a ** b',
       ])
         (s, s),
