@@ -141,10 +141,20 @@ class Herald {
       for (final e in d.projects)
         if (e.project.status != FileStatus.ok) '${e.machine.id}/${e.project.key}/': {for (final q in e.project.questions) q.id},
     };
-    bool missing(String key) => !key.contains(_turn) && unsure.entries.any((e) =>
+    bool missing(String key) => unsure.entries.any((e) =>
         key.startsWith(e.key) && !e.value.contains(key.substring(e.key.length).split('/').first.replaceFirst('!', '')));
-    bool kept(String key) =>
-        waiting.containsKey(key) || key.endsWith('!') && waiting.containsKey(key.substring(0, key.length - 1)) || missing(key);
+    // A turn stays told: it is the same one again after a dialog, or after a
+    // message that was taken back.
+    final turns = [for (final e in d.projects) '${e.machine.id}/${e.project.key}$_turn'];
+    Iterable<String> latest(Set<String> keys) sync* {
+      for (final t in turns) {
+        final of = keys.where((k) => k.startsWith(t)).toList()..sort();
+        yield* of.skip(of.length > 5 ? of.length - 5 : 0);
+      }
+    }
+
+    bool kept(String key) => !key.contains(_turn) && (
+        waiting.containsKey(key) || key.endsWith('!') && waiting.containsKey(key.substring(0, key.length - 1)) || missing(key));
     final of = {
       for (final e in waiting.entries)
         if (switch (e.value.$2) {
@@ -153,7 +163,7 @@ class Herald {
         })
           e.key: e.value,
     };
-    final told = before.told.where(kept).toSet(), seenNow = before.seen.where(kept).toSet();
+    final told = {...before.told.where(kept), ...latest(before.told)}, seenNow = {...before.seen.where(kept), ...latest(before.seen)};
     if (seen) {
       told.addAll(waiting.keys);
       seenNow.addAll(waiting.keys);

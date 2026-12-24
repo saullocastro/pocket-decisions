@@ -14,6 +14,21 @@ class Draft {
       Draft(j['reply'] == null ? null : Reply.of(j['reply']), (j['note'] as String?) ?? '');
 }
 
+/// A prompt or message that the author takes back, until the machine is known
+/// to have heard of it.
+class TakenBack {
+  const TakenBack({required this.machine, required this.project, required this.id, this.note = ''});
+
+  final String machine, project, id;
+
+  /// The words that go back into the box, unless Claude has read them.
+  final String note;
+
+  Map<String, dynamic> toJson() => {'machine': machine, 'project': project, 'id': id, 'note': note};
+  factory TakenBack.fromJson(Map<String, dynamic> j) =>
+      TakenBack(machine: '${j['machine']}', project: '${j['project']}', id: '${j['id']}', note: '${j['note'] ?? ''}');
+}
+
 /// Where something the author sent stands on its way to the machine.
 enum PendingState {
   /// Saved on the phone, to be sent (again).

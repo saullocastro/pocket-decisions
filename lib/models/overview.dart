@@ -109,7 +109,10 @@ enum Doing {
 
   /// It wakes up by itself at a set time.
   later('Claude goes on later by itself'),
-  idle('Claude has stopped');
+  idle('Claude has stopped'),
+
+  /// Nobody gave it anything to do yet.
+  opened('Claude is open, with nothing to do yet');
 
   const Doing(this.label);
   final String label;
@@ -148,9 +151,6 @@ class SessionPlace {
   final DateTime? lastAt;
 
   bool get working => running && doing == Doing.working;
-
-  /// Nothing goes on until the author does something.
-  bool get stopped => running && turn != null && (doing == Doing.idle || doing == Doing.asking);
 }
 
 /// Whether a project's questions file can be read.
@@ -169,10 +169,11 @@ enum FileStatus {
 /// A message of the author's own that Claude has read.
 class ReadMessage {
   ReadMessage(Map<String, dynamic> j)
-      : note = _text(j['note']),
+      : id = _text(j['id']),
+        note = _text(j['note']),
         read = DateTime.tryParse(_text(j['read']));
 
-  final String note;
+  final String id, note;
   final DateTime? read;
 }
 
@@ -224,6 +225,19 @@ class Project {
   final SessionPlace? session;
   final List<Question> questions;
   final List<Closed> recent;
+
+  /// Whether nothing goes on until the author does something. What Claude
+  /// left running may be a server that never ends, or a daily look: when it
+  /// says that the work is finished or paused, that counts.
+  bool get stopped {
+    final s = session;
+    if (s == null || !s.running || s.turn == null) return false;
+    return switch (s.doing) {
+      Doing.idle || Doing.asking => true,
+      Doing.background || Doing.later => work == 'finished' || work == 'paused',
+      Doing.working || Doing.opened => false,
+    };
+  }
 }
 
 /// How things stand where Claude has stopped, in a few words.

@@ -2,10 +2,10 @@
 
 ## 0.3.0 (2026-12-24)
 
-After installing it, run the two commands of step 1 of the setup again on each machine, to renew the helper there. Sessions may stay open.
+After installing it, run the two commands of step 1 of the setup again on each machine, to renew the helper there. Sessions may stay open: the new helper takes over in them.
 
 - **Where Claude has stopped comes first.** A project where nothing goes on without you moves to the top of the list, with how long it has been waiting and the beginning of Claude's last message. Its page shows that message in full. Claude can say in its questions file whether the work is finished or paused. *Leave it for now* moves the project down again until Claude has done more.
-- **Write to Claude**, from any project: a message in your own words, on how to go on. It gets there as your answers do: saved on the phone first, typed only while Claude is idle at an empty prompt, and shown until Claude has read it. Until then you can take it back.
+- **Write to Claude**, from any project: a message in your own words, on how to go on. It gets there as your answers do: saved on the phone first, typed only while Claude is idle at an empty prompt, and shown until Claude has read it. Until then you can take it back, and its words return to the box.
 - **"Idle" now means idle.** Before, a session that waited for a background job was shown as idle. The app now goes by Claude Code's own record: working, waiting for a background job, going on later by itself, waiting for you at a dialog in its session, or stopped.
 - **Also when Claude stops**: a new switch in the settings, off until you turn it on, to be notified of that too. The notification names the project, not what Claude said.
 - After sending an answer, the short message about it no longer covers the replies to the next question for long.

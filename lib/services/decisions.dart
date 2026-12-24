@@ -52,6 +52,7 @@ class Decisions extends ChangeNotifier {
   Map<String, Draft> _drafts = {};
   Map<String, Map<String, String>> _names = {};
   Map<String, String> _aside = {};
+  List<TakenBack> _back = [];
   bool loaded = false;
   bool _disposed = false;
   Timer? _draftTimer, _late;
@@ -83,13 +84,20 @@ class Decisions extends ChangeNotifier {
 
   Future<void> load() async {
     // All or nothing: saving what was read halfway would lose the rest.
-    final (m, o, d, n, a) =
-        (await Store.machines(), await Store.outbox(), await Store.drafts(), await Store.names(), await Store.aside());
+    final (m, o, d, n, a, b) = (
+      await Store.machines(),
+      await Store.outbox(),
+      await Store.drafts(),
+      await Store.names(),
+      await Store.aside(),
+      await Store.takenBack(),
+    );
     machines = m;
     outbox = o;
     _drafts = d;
     _names = n;
     _aside = a;
+    _back = b;
     for (final m in machines) {
       final saved = await Store.overview(m.id);
       if (saved == null) continue;
@@ -130,7 +138,7 @@ class Decisions extends ChangeNotifier {
       e.project.questions.any((q) => q.answer != null && !q.answer!.delivered && standing(e, q) == Standing.answered);
 
   /// Whether Claude has stopped there, and the author hasn't replied to that.
-  bool yourTurn(Entry e) => (e.project.session?.stopped ?? false) && !underWay(e) && !isAside(e);
+  bool yourTurn(Entry e) => e.project.stopped && !underWay(e) && !isAside(e);
 
   /// Whether the author leaves it at that, until Claude has done more.
   bool isAside(Entry e) => e.project.session?.turn != null && _aside[_place(e)] == e.project.session!.turn;
@@ -300,12 +308,46 @@ class Decisions extends ChangeNotifier {
     unawaited(sync(p.machine));
   }
 
-  /// Takes something that hasn't arrived out of the outbox.
+  /// Takes something that hasn't arrived out of the outbox. The words of a
+  /// message go back into its box.
   Future<void> discard(Pending p) async {
     _mustBeLoaded();
+    if (p.kind != null) {
+      // It may have arrived all the same, and only the reply got lost.
+      _back = [..._back, TakenBack(machine: p.machine, project: p.project, id: p.id)];
+      await Store.saveTakenBack(_back);
+      if (p.isMessage) await _restore(p.machine, p.project, p.note);
+      unawaited(Future.microtask(() => sync(p.machine)));
+    }
     outbox = [...outbox.where((o) => o.id != p.id)];
     _changed();
     await _saveOutbox();
+  }
+
+  /// Whether this prompt or message is being taken back.
+  bool isTakenBack(String id) => _back.any((b) => b.id == id);
+
+  /// Takes back a message that the machine has, and Claude hasn't read. Its
+  /// words are in the box again once that is sure. Says whether it is done:
+  /// false when Claude had read it, null when the machine can't be asked now.
+  Future<bool?> takeBack(Entry e, String id, String note) async {
+    _mustBeLoaded();
+    if (!isTakenBack(id)) {
+      _back = [..._back, TakenBack(machine: e.machine.id, project: e.project.key, id: id, note: note)];
+      _changed();
+      await Store.saveTakenBack(_back);
+    }
+    await sync(e.machine.id);
+    if (isTakenBack(id)) return null;
+    return find(e.machine.id, e.project.key)?.project.message?.id != id;
+  }
+
+  /// Puts words into the box for a message, before those that are there.
+  Future<void> _restore(String machine, String project, String note) async {
+    final key = '$machine/$project/${Pending.message}', old = _drafts[key]?.note ?? '';
+    _drafts[key] = Draft(Reply.custom, old.isEmpty ? note : '$note\n\n$old');
+    _changed();
+    await saveDrafts();
   }
 
   String _draftKey(Entry e, String question) => '${e.machine.id}/${e.project.key}/$question';
@@ -388,12 +430,14 @@ class Decisions extends ChangeNotifier {
     _drafts.removeWhere((k, _) => k.startsWith('${m.id}/'));
     _names = {..._names}..remove(m.id);
     _aside = {..._aside}..removeWhere((k, _) => k.startsWith('${m.id}/'));
+    _back = [..._back.where((b) => b.machine != m.id)];
     _states.remove(m.id);
     _changed();
     await _saveOutbox();
     await saveDrafts();
     await Store.saveNames(_names);
     await Store.saveAside(_aside);
+    await Store.saveTakenBack(_back);
     await Store.saveOverview(m.id, null);
   }
 
@@ -441,6 +485,12 @@ class Decisions extends ChangeNotifier {
     final link = _link(m);
     _links[id] = (link: link, since: clock.now());
     try {
+      final back = _back.where((b) => b.machine == id).toList();
+      for (final b in back) {
+        // Whatever it says: the overview shows whether it is gone.
+        await link.request({'op': 'cancel', 'project': b.project, 'id': b.id});
+        if (!machines.contains(m)) return; // removed or edited meanwhile
+      }
       for (final p in outbox.where((p) => p.machine == id && p.state == PendingState.waiting).toList()) {
         if (!outbox.contains(p)) continue; // replaced or discarded meanwhile
         final reply = await link.request(p.request);
@@ -481,6 +531,13 @@ class Decisions extends ChangeNotifier {
         outbox = [...outbox.where((p) => !sent.contains(p))];
         await _saveOutbox();
         _lookAgain(id);
+      }
+      for (final b in back) {
+        final p = find(id, b.project)?.project;
+        if (p != null && p.asks.any((a) => a.id == b.id)) continue; // the next time
+        if (b.note.isNotEmpty && p?.message?.id != b.id) await _restore(id, b.project, b.note);
+        _back = [..._back.where((o) => o != b)];
+        await Store.saveTakenBack(_back);
       }
     } on Stopped {
       // It starts over at once.

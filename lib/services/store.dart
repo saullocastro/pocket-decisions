@@ -34,6 +34,7 @@ class Store {
       ('known_hosts_v1', knownHosts),
       ('key_v1', () => _storage.read(key: 'key_v1')),
       ('aside_v1', aside),
+      ('taken_back_v1', takenBack),
       ('notify', notifyAbout),
       ('notify_stops', notifyStops),
       ('told_v1', () => _storage.read(key: 'told_v1')),
@@ -93,6 +94,10 @@ class Store {
   /// turn it stopped at, by project.
   static Future<Map<String, String>> aside() async => (await _json('aside_v1') as Map? ?? {}).cast<String, String>().map(MapEntry.new);
   static Future<void> saveAside(Map<String, String> aside) => _save('aside_v1', aside);
+
+  static Future<List<TakenBack>> takenBack() async =>
+      [for (final t in await _json('taken_back_v1') as List? ?? []) TakenBack.fromJson((t as Map).cast())];
+  static Future<void> saveTakenBack(List<TakenBack> all) => _save('taken_back_v1', [for (final t in all) t.toJson()]);
 
   static Future<String> knownHosts() async => await _storage.read(key: 'known_hosts_v1') ?? '';
   static Future<void> saveKnownHosts(String text) => _storage.write(key: 'known_hosts_v1', value: text);

@@ -137,6 +137,33 @@ void main() {
         await look();
         expect(phone.said.last, 'Claude has stopped in 1 project|Bridge monitoring: Waits in its session');
         expect(phone.quiet, [false, false, false]);
+        // The dialog is closed: that turn ended long ago.
+        stands(turn: 't2', work: 'finished');
+        await look();
+        expect(phone.quiet, [false, false, false, true]);
+      });
+
+      test('is not told of again after a message that was taken back', () async {
+        stands();
+        await look(seen: true);
+        fake.projects.first['asks'] = [{'id': 'abcdef', 'kind': 'message', 'note': 'Go on.', 'at': '', 'typed': false}];
+        await look();
+        fake.projects.first['asks'] = <Object>[];
+        await look();
+        expect(phone.said, isEmpty);
+      });
+
+      test('is remembered for the latest turns only, and while there is a project', () async {
+        for (var i = 1; i < 10; i++) {
+          stands(turn: 't$i');
+          await look();
+        }
+        final told = (await Store.told()).told;
+        expect(told, hasLength(6));
+        expect(told, contains('m1/bridge/turn/t9'));
+        fake.projects = [];
+        await look();
+        expect((await Store.told()).told, isEmpty);
       });
 
       test('is told of beside the questions', () async {
@@ -164,12 +191,12 @@ void main() {
         expect(phone.said, isEmpty);
       });
 
-      test('in a file with mistakes is no longer told of once it goes on', () async {
+      test('in a file with mistakes is taken away once it goes on', () async {
         stands(status: 'problems');
         await look();
         stands(status: 'problems', state: 'working');
         await look();
-        expect((await Store.told()).told, isEmpty);
+        expect((phone.said.length, phone.cleared, phone.there), (1, 1, false));
       });
     });
 

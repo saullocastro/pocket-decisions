@@ -24,14 +24,14 @@ class MessageScreen extends StatefulWidget {
 class _MessageScreenState extends State<MessageScreen> {
   static const _limit = 6000;
   final _text = TextEditingController();
-  bool _sending = false, _ready = false;
+  bool _sending = false;
+  Decisions? _decisions;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_ready) return;
-    _ready = true;
-    final decisions = DecisionsScope.read(context);
+    if (_decisions != null) return;
+    final decisions = _decisions = DecisionsScope.read(context)..addListener(_restored);
     final e = decisions.find(widget.machine, widget.project);
     if (e != null) _text.text = decisions.draft(e, Pending.message)?.note ?? '';
     _text.addListener(_draft);
@@ -39,8 +39,17 @@ class _MessageScreenState extends State<MessageScreen> {
 
   @override
   void dispose() {
+    _decisions?.removeListener(_restored);
     _text.dispose();
     super.dispose();
+  }
+
+  /// A message that was taken back is in the box again.
+  void _restored() {
+    final e = _decisions!.find(widget.machine, widget.project);
+    if (e == null || _sending) return;
+    final words = _decisions!.draft(e, Pending.message)?.note ?? '';
+    if (words != _text.text) _text.text = words;
   }
 
   void _draft() {
@@ -196,7 +205,8 @@ class LastMessage extends StatelessWidget {
       );
 }
 
-/// The author's messages that Claude hasn't read yet.
+/// The author's messages that Claude hasn't read yet. Those they take back
+/// are in the box again.
 class MessagesUnderWay extends StatelessWidget {
   const MessagesUnderWay(this.entry, {super.key});
 
@@ -213,9 +223,12 @@ class MessagesUnderWay extends StatelessWidget {
           actions: [
             if (back != null)
               TextButton(
-                // The words aren't lost: they are in the box again.
                 onPressed: () async {
-                  await back();
+                  try {
+                    await back();
+                  } catch (error) {
+                    if (context.mounted) snack(context, 'Could not save it on this phone: $error');
+                  }
                 },
                 child: Text(label),
               ),
@@ -224,14 +237,17 @@ class MessagesUnderWay extends StatelessWidget {
     return Column(
       children: [
         for (final a in there)
-          one(
-            a.note,
-            a.typed ? 'Claude was told to read it.' : 'On ${e.machine.title}. Claude is told as soon as it is idle.',
-            'Take it back',
-            () async {
-              if (await takeBack(context, e, [a.id])) _again(decisions, a.note);
-            },
-          ),
+          decisions.isTakenBack(a.id)
+              ? one(a.note, 'You are taking this back. ${e.machine.title} hasn\'t confirmed it yet.', '', null)
+              : one(
+                  a.note,
+                  a.typed ? 'Claude was told to read it.' : 'On ${e.machine.title}. Claude is told as soon as it is idle.',
+                  'Take it back',
+                  () async {
+                    final done = await decisions.takeBack(e, a.id, a.note);
+                    if (done == false && context.mounted) snack(context, 'Claude had already read it.');
+                  },
+                ),
         for (final p in here)
           one(
             p.note,
@@ -241,27 +257,15 @@ class MessagesUnderWay extends StatelessWidget {
                 ? 'Saved on the phone, to be sent.'
                 : 'Not accepted yet: ${p.reason}',
             'Don\'t send',
-            p.state != PendingState.waiting
-                ? null
-                : () async {
-                    await decisions.discard(p);
-                    _again(decisions, p.note);
-                  },
+            p.state != PendingState.waiting ? null : () => decisions.discard(p),
           ),
       ],
     );
   }
-
-  /// Keeps what was taken back as a draft, before one that is there.
-  void _again(Decisions decisions, String note) {
-    final draft = decisions.draft(entry, Pending.message)?.note ?? '';
-    decisions.setDraft(entry, Pending.message, Reply.custom, draft.isEmpty ? note : '$note\n\n$draft');
-  }
 }
 
-/// Takes prompts or messages back that Claude hasn't read. Says whether it
-/// is done.
-Future<bool> takeBack(BuildContext context, Entry e, Iterable<String> ids) async {
+/// Takes standard prompts back that Claude hasn't received.
+Future<void> takeBack(BuildContext context, Entry e, Iterable<String> ids) async {
   final decisions = DecisionsScope.read(context);
   final link = decisions.open(e.machine);
   try {
@@ -269,10 +273,8 @@ Future<bool> takeBack(BuildContext context, Entry e, Iterable<String> ids) async
       final reply = await link.request({'op': 'cancel', 'project': e.project.key, 'id': id});
       if (reply['error'] != null) throw LinkError('Not taken back: ${reply['error']}');
     }
-    return true;
   } on LinkError catch (error) {
     if (context.mounted) snack(context, error.message);
-    return false;
   } finally {
     link.close();
     await decisions.sync(e.machine.id);

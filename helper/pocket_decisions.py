@@ -605,6 +605,7 @@ def answers(project):
             project.close(a["id"], "received")
         if mail[3:]:
             return
+        size = sum(len(a["note"]) for a in some)
     questions = readable(project)
     pending = sorted(project.open_answers(questions), key=lambda a: bool(a["delivered"]))
     for a in pending:
@@ -629,7 +630,9 @@ def answers(project):
                      "\nOnly if the change leaves their answer beyond doubt, carry it out and add --reworded to the applied command.")
         else:
             text += "\nCarry it out, then run: " + command(project.file, "applied", a["id"], "'<what was done>'")
-        if parts and size + len(text) > 20000:
+        if (parts or mail) and size + len(text) > 20000:
+            if not parts:
+                return say("\nThey also answered questions: run this again after that.")
             parts.append("There are %d more: run this again after these." % (len(pending) - len(told)))
             break
         parts.append(text)
@@ -771,16 +774,20 @@ def doing(session):
     state, since = session.get("state"), session.get("since")
     if state in ("moved", "ended") or not alive(session):
         return state, since, None
-    noticed = DOING.get(noted(session, "status"))
+    noticed, turn = DOING.get(str(noted(session, "status"))), last.get("at")
     if noticed:
+        if noticed == "idle" and state == "working":
+            turn = since  # interrupted, or it failed: no hook tells of that
         state, at = noticed, noted(session, "statusUpdatedAt")
-        if isinstance(at, (int, float)):
+        if isinstance(at, (int, float)) and 0 < at < 4e12:
             since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at / 1000))
     elif state == "idle" and last.get("jobs"):  # an older version, or another machine
         state = "background"
     if state == "idle" and last.get("wakes"):
         state = "later"
-    return state, since, (last.get("at") if state != "asking" else None) or since
+    if state == "idle" and session.get("fresh"):
+        return "opened", since, None  # it hasn't been given anything to do
+    return state, since, (turn if state != "asking" else None) or since
 
 
 def goes_on(session, other):
@@ -1036,6 +1043,7 @@ def on_start(data):
     before = load(session_path(data["session_id"])) or {}
     # What has work of its own is not to be taken for a new one meanwhile.
     session = update_session(data, introduced=before.get("introduced") == "other" and "other", **({} if source == "compact" else {"state": "idle"}),
+                             **({"fresh": True} if source in ("startup", "clear") else {}),
                              **({"forked": True} if source == "fork" else {}))
     if source == "fork" and not before:
         # After /branch it is a new session, with the work of the one before.
@@ -1133,7 +1141,7 @@ def astray(line, session):
 
 def on_prompt(data):
     before = load(session_path(data["session_id"])) or {}
-    session = update_session(data, state="working")
+    session = update_session(data, state="working", fresh=False)
     # One that seemed to have moved, but is used again.
     project = own_project(session, starting=before.get("state") == "moved")
     typed = squeezed(str(data.get("prompt", "")))
@@ -1182,9 +1190,10 @@ def on_edit(data):
 def on_stop(data):
     session = update_session(data)
     said = data.get("last_assistant_message")
-    save(session_path(data["session_id"], ".last"), {
-        "text": short_text(said if isinstance(said, str) else "", SAID_LIMIT), "at": now(),
-        "jobs": len(data.get("background_tasks") or []), "wakes": len(data.get("session_crons") or [])})
+    # Only of the projects: the others are none of the author's app's business.
+    said = said if isinstance(said, str) and folder_of(session["dir"]) else ""
+    jobs, wakes = (len(v) if isinstance(v, list) else 0 for v in (data.get("background_tasks"), data.get("session_crons")))
+    save(session_path(data["session_id"], ".last"), {"text": short_text(said, SAID_LIMIT), "at": now(), "jobs": jobs, "wakes": wakes})
     project = own_project(session)
     if project and not data.get("stop_hook_active"):
         head, questions, problems = project.questions()
@@ -1346,7 +1355,14 @@ def patience():
 def untold(project):
     """The prompts and answers Claude should be told of now. One it was told
     of and hasn't read is due again after a while."""
-    return [a for a in project.asks() + [a for a in project.open_answers() if not a["delivered"]]
+    asks = project.asks()
+    try:
+        waiting = [a for a in project.open_answers() if not a["delivered"]]
+    except (Trouble, OSError):
+        if not asks:
+            raise
+        waiting = []  # the file can't be read; these don't depend on it
+    return [a for a in asks + waiting
             if (not a["typed"].get("sent") or time.time() - a["typed"]["sent"] > patience())]
 
 
@@ -1360,8 +1376,9 @@ def announce(project, pane, new):
     line = next((a["typed"]["line"] for a in new if a["typed"].get("line") and squeezed(a["typed"]["line"]) == at), None)
     if line:  # typed before, but not sent
         new = [a for a in new if a["typed"].get("line") == line]
-    elif ours(at) and at not in [squeezed(v) for v in LINES.values()]:  # about an answer that a newer one has replaced
-        new, line = [a for a in new if not a.get("kind")], at
+    elif ours(at):  # about something that was taken back, or that a newer one has replaced
+        kind = next((k for k in LINES if squeezed(LINES[k]) == at), None)
+        new, line = [a for a in new if a.get("kind") == kind], LINES.get(kind, at)
     if at and not (line and new):
         return "something is written at Claude's prompt"
     new = [a for a in new if a["typed"].get("tries", 0) < 3]
@@ -1394,14 +1411,38 @@ def announce(project, pane, new):
     note(sent=time.time(), tries=max(a["typed"].get("tries", 0) for a in new) + 1)
 
 
+def version():
+    """Tells this helper from another one, whatever Python runs it."""
+    return hashlib.sha256((read(os.path.abspath(__file__)) or "").split("\n", 1)[-1].encode("utf-8", "surrogateescape")).hexdigest()[:12]
+
+
+def take_over(program):
+    """What types into the sessions that are open may still be of an older
+    helper, as it was when their last turn ended: that one doesn't know of
+    what is new here. Has [program], this helper, take its place."""
+    for s in everyone():
+        try:
+            sign = read(session_path(s["id"], ".watcher")) if s.get("host") == socket.gethostname() and alive(s) else None
+            if not sign or sign.split()[2:] == [version()]:
+                continue
+            env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_ENTRYPOINT"}
+            env.update(w.split("=", 1) for w in words_of(s["pid"], "environ") if w.startswith("CLAUDE_CONFIG_DIR="))
+            p = subprocess.Popen([sys.executable, "-I", program, "hook", "wait"], env=env, cwd="/", stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            with p.stdin:
+                p.stdin.write(json.dumps({"session_id": s["id"], "claude": s["pid"]}).encode())
+        except (Trouble, OSError) as e:
+            log("wait", e)
+
+
 def on_wait(data):
     """Runs in the background from the end of a turn (or the start of the
     session), and tells Claude of new answers when it is idle."""
-    claude = claude_process()
+    claude = data.get("claude") or claude_process()
     # In a file of its own: the stop hook, running at the same moment, writes
     # the session's.
     mine = session_path(data["session_id"], ".watcher")
-    me = "%d %s" % (os.getpid(), now())
+    me = "%d %s %s" % (os.getpid(), now(), version())
     replace(mine, me)
     pause = float(os.environ.get("POCKET_DECISIONS_PAUSE") or 5)
     before, still, sign, waiting, seen = None, 0, 0, None, time.time()
@@ -1518,14 +1559,27 @@ def summary(folder, project, sessions, silent=False):
     running = [s for s in owner or there if s.get("state") != "moved" and (owner or s.get("introduced") != "other" or not exists)]
     result = {"key": project.key, "folder": folder, "file": project.file, "name": os.path.basename(folder), "status": "missing", "prompt": "start",
               "questions": [], "recent": [], "problems": [], "asks": [], "message": None, "work": None, "trouble": None, "session": None, "silent": silent and not running}
+
+    def in_the_way():
+        if not running:
+            return (AGENT_VIEW if any(s.get("state") == "moved" for s in there)
+                    else OTHERS % ("looks after another file now" if alive(load(session_path(info.get("owner") or ""))) else "isn't running") if there
+                    else SILENT if silent else "no session is running here; the next one is told")
+        return info.get("trouble") or (None if watched(s) else "nothing types into this session at the moment; that starts again after its next turn")
     if sessions:
         s = max(running or there or sessions, key=lambda s: (s["id"] == info.get("owner"), s.get("since", "")))
         place, last = load(session_path(s["id"], ".where"), {}), load(session_path(s["id"], ".last"), {})
         state, since, turn = doing(s)
         result["session"] = {"host": s.get("host"), "dir": s.get("dir"), "zellij": place.get("zellij"), "tab": place.get("tab"),
                              "running": alive(s), "state": state, "since": since, "turn": turn, "asks": state == "asking" and short(str(noted(s, "waitingFor") or ""), 80) or None,
-                             "last": {k: last.get(k) for k in ("text", "at")} if last.get("text") else None}
+                             # Not as if it were of a turn that ended without one.
+                             "last": {k: last.get(k) for k in ("text", "at")} if last.get("text") and (state != "idle" or turn == last.get("at")) else None}
     try:
+        # First what doesn't depend on the questions file.
+        result["asks"] = [{"id": a["id"], "kind": a["kind"], "note": a.get("note"), "at": a["at"], "typed": bool(a["typed"].get("sent"))} for a in project.asks()]
+        result["message"] = project.last_message()
+        if result["asks"]:
+            result["trouble"] = in_the_way()
         head, questions, problems = project.questions()
         result.update(name=head.get("project") or result["name"], topic=head.get("topic"), now=head.get("now"), work=head.get("work", "").lower() if head.get("work", "").lower() in WORK else None,
                       changed=int(os.stat(project.file).st_mtime) if exists else None, problems=[m for _, m in sorted(problems)])
@@ -1538,16 +1592,8 @@ def summary(folder, project, sessions, silent=False):
         result["status"], result["prompt"] = (("problems", "mend") if project.gone else ("missing", "start") if not exists
                                               else ("older", "convert") if not head.get("format")
                                               else ("problems", "mend") if problems else ("ok", None))
-        result["asks"] = [{"id": a["id"], "kind": a["kind"], "note": a.get("note"), "at": a["at"], "typed": bool(a["typed"].get("sent"))} for a in project.asks()]
-        result["message"] = project.last_message()
-        if result["asks"] or any(not a["delivered"] for a in standing.values()):
-            result["trouble"] = info.get("trouble")
-            if not running:
-                result["trouble"] = (AGENT_VIEW if any(s.get("state") == "moved" for s in there)
-                                     else OTHERS % ("looks after another file now" if alive(load(session_path(info.get("owner") or ""))) else "isn't running") if there
-                                     else SILENT if silent else "no session is running here; the next one is told")
-            elif not watched(s) and not result["trouble"]:
-                result["trouble"] = "nothing types into this session at the moment; that starts again after its next turn"
+        if any(not a["delivered"] for a in standing.values()):
+            result["trouble"] = in_the_way()
         recent = [dict({k: a[k] for k in ("id", "question", "title", "reply", "note")}, **a["closed"]) for a in everything if a["closed"]]
         result["recent"] = sorted(recent, key=lambda r: r["at"])[-20:]
     except (Trouble, OSError, ValueError, KeyError) as e:
@@ -1559,6 +1605,7 @@ def summary(folder, project, sessions, silent=False):
 
 
 def overview(_):
+    take_over(os.path.abspath(__file__))
     sessions = {}
     for s in everyone():
         sessions.setdefault(file_of(s), []).append(s)
@@ -1877,6 +1924,7 @@ def install(yes, on=True, allow=False):
         os.chmod(SELF, 0o700)
         if not os.path.islink(ANSWERS):
             os.symlink(os.path.basename(SELF), ANSWERS)
+        take_over(SELF)
         if new == settings:
             say("The helper is up to date now.")
     if new != settings:

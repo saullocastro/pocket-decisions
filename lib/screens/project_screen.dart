@@ -23,7 +23,7 @@ String stateOf(Project p) {
 }
 
 /// For how long it has been so, if that matters to the author.
-String? sinceOf(Project p) => p.silent || !(p.session?.stopped ?? false) || p.session?.since == null ? null : ago(p.session!.since!);
+String? sinceOf(Project p) => p.silent || !p.stopped || p.session?.since == null ? null : ago(p.session!.since!);
 
 /// Where the project's Claude session runs.
 Future<void> showPlace(BuildContext context, Entry e) {

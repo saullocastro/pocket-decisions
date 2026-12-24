@@ -26,7 +26,9 @@ The phone has an SSH key of its own. On the machine it can only talk to the help
 
 The app shows whether Claude is working, waits for a command or an agent in the background, goes on later by itself, waits for you at a dialog in its session, or has stopped. The helper takes that from what Claude Code notes of itself in `~/.claude/sessions`, and from its hooks. Projects where nothing goes on without you come first, with Claude's last message, until you reply or leave them for now.
 
-*Write to Claude* sends a message in your own words. It isn't tied to a question, and works without a questions file too. A dialog in the session, such as a request for permission, can't be answered from here: that takes a terminal.
+A command that Claude left running in the background may be a server that never ends. The app can't tell, and shows such a project as going on, unless Claude's questions file says that the work is `finished` or `paused`.
+
+*Write to Claude* sends a message in your own words. Until Claude has read it you can take it back, and it returns to the box, once the machine has confirmed that. It isn't tied to a question, and works without a questions file too. A dialog in the session, such as a request for permission, can't be answered from here: that takes a terminal.
 
 ## How an answer or a message gets to Claude
 
