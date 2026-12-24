@@ -148,17 +148,19 @@ class HelperNotice extends StatelessWidget {
   /// Also without a connection, where nothing else says what is missing.
   final bool always;
 
-  Future<void> _renew(BuildContext context, Decisions decisions) async {
+  Future<void> _renew(BuildContext notice, Decisions decisions) async {
+    // This notice may have been scrolled away, or its page left, by then.
+    final context = Navigator.of(notice, rootNavigator: true).context;
     try {
       final change = await decisions.renew(machine);
       if (change != null) {
         if (!context.mounted || !await _agrees(context, change)) return;
         final other = await decisions.renew(machine, seen: change);
-        if (other != null) throw LinkError('The settings on ${machine.title} changed just now. Try again.');
+        if (other != null) throw LinkError('Not renewed: the settings on ${machine.title} changed just now. Try again.');
       }
       if (context.mounted) snack(context, 'The helper on ${machine.title} is renewed. Your sessions can stay open.');
     } on LinkError catch (e) {
-      if (context.mounted) snack(context, 'Not renewed. ${e.message}');
+      if (context.mounted) snack(context, e.message);
     }
   }
 
@@ -166,17 +168,16 @@ class HelperNotice extends StatelessWidget {
       await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
+          scrollable: true, // also its buttons, with very large letters
           title: const Text('Change Claude Code\'s settings?'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('The new helper needs this in ${c.path} on ${machine.title}. The settings as they are now are kept beside the helper.'),
-                const SizedBox(height: 12),
-                SelectableText(c.change.trimRight(), style: const TextStyle(fontFamily: 'monospace', fontSize: 11)),
-              ],
-            ),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('The new helper needs this in ${c.path} on ${machine.title}. The settings as they are now are kept beside the helper.'),
+              const SizedBox(height: 12),
+              SelectableText(c.change.trimRight(), style: const TextStyle(fontFamily: 'monospace', fontSize: 11)),
+            ],
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -189,8 +190,8 @@ class HelperNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final decisions = DecisionsScope.of(context), s = decisions.state(machine.id), o = s.overview;
-    // Without a connection it can't be renewed, and may have been already.
-    if (o == null || !o.outdated || s.error != null && !always) return const SizedBox.shrink();
+    // One that wasn't asked yet, or can't be, may have been renewed already.
+    if (o == null || !o.outdated || (!s.fresh || s.error != null) && !always) return const SizedBox.shrink();
     final busy = decisions.renewing(machine.id);
     return Notice(
       icon: Icons.system_update_alt,

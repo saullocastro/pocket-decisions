@@ -95,6 +95,7 @@ class _MachineSetupScreenState extends State<MachineSetupScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          HelperNotice(m, setup: false),
           Text('Run these once in a terminal on ${m.title}, in Pocket SSH for example.', style: text.bodyLarge),
           const SizedBox(height: 20),
           step(
@@ -109,7 +110,6 @@ class _MachineSetupScreenState extends State<MachineSetupScreen> {
             'Adds this phone\'s key, for the helper only: it can\'t open a shell there.',
             [_line],
           ),
-          HelperNotice(m, setup: false),
           Text('3. Check', style: text.titleMedium),
           const SizedBox(height: 8),
           if (e != null && !s.busy) MachineNotice(m, setup: false),

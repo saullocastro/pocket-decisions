@@ -74,7 +74,7 @@ The notifications are tried on an emulated phone by `tool/phone_check.py`; CI do
 
 ### Releasing
 
-A new `version:` in `pubspec.yaml` on `main` is the release, with `lib/version.dart`, `CITATION.cff` and a `## X.Y.Z (date)` section in `CHANGELOG.md` to match. If the helper changed, its `RELEASE` becomes that version too, and `helperRelease` and `helperSha256` in `lib/version.dart` follow; a test compares them. CI builds both apps, makes the tag and publishes the release. The APK is signed with a key that is only in the repository's Actions secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Its certificate has to match `tool/release-cert-sha256.txt`. Other builds are signed with a throwaway key, and don't install over a release.
+A new `version:` in `pubspec.yaml` on `main` is the release, with `lib/version.dart`, `CITATION.cff` and a `## X.Y.Z (date)` section in `CHANGELOG.md` to match. If the helper changed, its `RELEASE` becomes that version too, and `helperRelease` and `helperSha256` in `lib/version.dart` follow; a test compares them, and CI checks that no helper differs from the one published under its `RELEASE`. CI builds both apps, makes the tag and publishes the release. The APK is signed with a key that is only in the repository's Actions secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Its certificate has to match `tool/release-cert-sha256.txt`. Other builds are signed with a throwaway key, and don't install over a release.
 
 ## Authors
 

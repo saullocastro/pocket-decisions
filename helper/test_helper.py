@@ -260,6 +260,28 @@ class Renewing(Helper):
         self.run_("install", "--yes", env={"CLAUDE_CONFIG_DIR": self.home + "/elsewhere"})
         self.assertEqual(self.renew()["result"], "renewed"); self.assertEqual(self.read(self.settings), left)
 
+    def test_all_or_nothing(self):
+        self.publish(('("SessionEnd", None, "end", {}),', '("SessionEnd", None, "end", {}),\n    ("SubagentStop", None, "edit", {}),')); seen = self.renew()["change"]
+        self.write("", self.home + "/file"); os.unlink(self.mine); os.symlink(self.home + "/file/x", self.mine)  # can't be written
+        self.assertIn("error", self.app(op="renew", release="9.0.1", sha256=self.digest, seen=seen)); self.assertEqual(self.read(self.settings), self.before[1])
+        os.unlink(self.mine); self.write(self.before[0], self.mine); os.chmod(self.mine, 0o700); self.unchanged()
+        os.unlink(self.settings); os.symlink(self.home + "/file/x", self.settings); seen = self.renew()["change"]
+        self.assertIn("error", self.renew(seen=seen)); self.assertEqual(self.read(self.mine), self.before[0])
+        self.assertEqual(sorted(os.listdir(os.path.dirname(self.mine))), ["pocket-answers", "pocket-decisions"])
+
+    def test_the_author_s_order_stays(self):
+        mine = json.loads(self.before[1]); mine["hooks"]["Stop"].append({"hooks": [{"type": "command", "command": "mine.sh"}]})
+        self.write(json.dumps(mine), self.settings); self.before = self.before[0], self.read(self.settings)
+        self.assertEqual(self.renew()["result"], "renewed"); self.assertEqual(self.read(self.settings), self.before[1])
+        del mine["hooks"]["Stop"][0]; self.write(json.dumps(mine), self.settings); self.assertEqual(self.renew()["result"], "asks")
+
+    def test_what_a_killed_one_left(self):
+        ours = self.home + "/.pocket-decisions/"
+        for name in ("new-0123456789ab-7.py", "new-0123456789ab-8.py"): self.write("x", ours + name)
+        os.utime(ours + "new-0123456789ab-7.py", (1, 1)); self.write("[1]", ours + "installed.json")
+        self.assertEqual(self.renew()["result"], "renewed"); self.assertEqual([n for n in os.listdir(ours) if n.startswith("new-")], ["new-0123456789ab-8.py"])
+        self.write('{"model": "\\ud83d", "hooks": {}}', self.settings); asked = self.renew(); self.assertNotIn("doesn't run", json.dumps(asked)); self.assertNotIn("doesn't run", json.dumps(self.renew(seen=asked["change"])))
+
     def test_claude_cannot_do_it(self):
         bin = self.home + "/.pocket-decisions/bin/pocket-answers"
         self.assertEqual(subprocess.run([bin, "renewal"], input=b"{}", env=self.env, cwd=self.home, stdout=subprocess.PIPE, stderr=subprocess.PIPE).returncode, 1); self.unchanged()
@@ -1298,6 +1320,13 @@ class Typing(Helper):
         self.begin(); self.older(); key = self.listed()["key"]; self.until(lambda: len(self.watcher()) == 3); one = self.watcher()
         self.app(op="ask", project=key, id="msg001", kind="message", note="Go on.", at=""); self.until(lambda: self.got("sent"))
         self.assertEqual(self.got("sent").strip(), MESSAGE); self.listed(); time.sleep(0.3); self.assertEqual(self.watcher()[0], one[0])  # and no other one after it
+
+    def test_one_that_the_phone_asked_for_takes_over(self):
+        self.begin(); one = self.watcher(); new = self.read(HELPER).replace('RELEASE = "', 'RELEASE = "9'); self.put("published", new); self.script("bin/curl", '#!/bin/sh\ncat "$HOME/published"\n')
+        ask = dict(op="renew", release="99.0.0", sha256=hashlib.sha256(new.encode()).hexdigest()); self.assertEqual(self.app(**dict(ask, seen=self.app(**ask)["change"]))["result"], "renewed")
+        two = self.watcher(); self.assertEqual(len(two), 3); self.assertNotEqual(two[0], one[0]); self.assertNotEqual(two[2], one[2])
+        mine = self.home + "/.pocket-decisions/bin/pocket-decisions"; a = self.answer(); subprocess.run([mine, "app"], input=json.dumps(a).encode(), env=self.env, stdout=subprocess.PIPE)
+        self.until(lambda: self.got("sent")); time.sleep(0.4); self.assertEqual(self.got("sent").count("\n"), 1)
 
     def test_installing_it_is_enough(self):
         self.begin(); self.older(); self.assertEqual(self.run_("install", "--yes")[0], 0); end = time.time() + 10

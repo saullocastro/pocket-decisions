@@ -96,17 +96,24 @@ class Prose extends StatelessWidget {
       .where((l) => !RegExp(r'^\s*(`{3,}|~{3,}|\|?[\s|:-]*$)').hasMatch(l))
       .map((l) => l.trim().replaceFirst(RegExp(r'^#+\s+'), ''))
       .join(' ')
-      .replaceAll(RegExp(r'`|\*\*'), '')
-      .replaceAllMapped(RegExp(_italic), (m) => m[1]!);
+      .replaceAllMapped(_marked, _words);
 
-  /// Not a product, as in 2 * 3 * 4, nor names of files, as in *.py and *.md.
-  static const _italic = r'(?<![\w*])\*(?![\s*])([^*`]+)(?<!\s)\*(?![\w*])';
+  /// Bold and italic only where it can't be anything else: names of files, as
+  /// in src/**/*.py, and products have asterisks too.
+  static final _marked = RegExp(
+    '`([^`]+)`'
+    r'|(?<![\w/])\*\*(?=[^\s*/])(.+?)(?<!\s)\*\*(?![\w/])'
+    r'|(?<=^|[\s(\["\u201c\u2018])\*(?=[\p{L}\p{N}("\u201c\u2018])([^*`]+)(?<!\s)\*(?=[)\]"\u201d\u2019.,;:!?\u2026]*(?:\s|$))',
+    unicode: true,
+  );
+
+  static String _words(Match m) => m[1] ?? (m[2] ?? m[3]!).replaceAllMapped(_marked, _words);
 
   /// Bold, italic and `code` within a line.
   static TextSpan inline(String text, TextStyle? base) {
     final spans = <TextSpan>[];
     var end = 0;
-    for (final m in RegExp('`([^`]+)`|\\*\\*(.+?)\\*\\*|$_italic').allMatches(text)) {
+    for (final m in _marked.allMatches(text)) {
       if (m.start > end) spans.add(TextSpan(text: text.substring(end, m.start)));
       spans.add(m.group(1) != null
           ? TextSpan(text: m.group(1), style: const TextStyle(fontFamily: 'monospace'))

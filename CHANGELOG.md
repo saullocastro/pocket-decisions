@@ -7,6 +7,7 @@ After installing it, run the two commands of step 1 of the setup again on each m
 - **Renew the helper from the app.** When a machine's helper is older than the app, the app says so and offers *Renew*. The helper then fetches the newer one from this repository, and takes it only if it is exactly the file that this version of the app knows of. If Claude Code's settings have to change for it, you see how first.
 - **Phrases to begin a message with**, such as *Go on*, *What next?* or *Check it*, above the empty box. They are put into the box for you to add to, and never sent by themselves.
 - Words between single asterisks in Claude's messages are shown in italics.
+- Patterns for files, such as `src/**/*.py`, keep their asterisks. Before, two of them in one line could lose them, and be shown in bold.
 
 ## 0.3.0 (2026-12-24)
 

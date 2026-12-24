@@ -19,6 +19,9 @@ class MachineState {
   DateTime? at;
   LinkError? error;
   bool busy = false;
+
+  /// Whether [overview] was fetched since the app started.
+  bool fresh = false;
 }
 
 /// Where a question stands for the author.
@@ -467,16 +470,27 @@ class Decisions extends ChangeNotifier {
   /// If Claude Code's settings have to change for it, nothing is done and that
   /// change returned; it is made once it comes back as [seen]. Null once done.
   Future<SettingsChange?> renew(Machine m, {SettingsChange? seen}) async {
+    final outdated = state(m.id).overview?.outdated ?? false;
     if (!_renewing.add(m.id)) throw LinkError('The helper on ${m.title} is being renewed already.');
     _changed();
     final link = _link(m);
     try {
       final reply = await link.request({'op': 'renew', 'release': appVersion, 'sha256': helperSha256, if (seen != null) 'seen': seen.change});
       if (reply['result'] == 'asks') return SettingsChange('${reply['path']}', '${reply['change']}');
-      if (reply['result'] != 'renewed') throw LinkError('${m.title}: ${reply['error'] ?? 'no proper answer'}.');
-      // Of all: some may share a home folder, and with it the helper.
-      await syncAll();
+      if (reply['result'] != 'renewed') throw LinkError('Not renewed. ${m.title}: ${reply['error'] ?? 'no proper answer'}.');
+      // Others may share the home folder, and with it the helper.
+      for (final o in machines) {
+        if (o.id != m.id) unawaited(sync(o.id));
+      }
+      await sync(m.id);
       return null;
+    } on LinkError catch (e) {
+      // It may have been renewed all the same, and only the reply got lost.
+      await sync(m.id);
+      final s = state(m.id);
+      if (s.error != null) throw LinkError('It is not known whether the helper was renewed: ${e.message}');
+      if (outdated && !(s.overview?.outdated ?? true)) return null;
+      rethrow;
     } finally {
       link.close();
       _renewing.remove(m.id);
@@ -617,6 +631,7 @@ class Decisions extends ChangeNotifier {
       s
         ..overview = Overview(reply)
         ..at = DateTime.now()
+        ..fresh = true
         ..error = null;
       // First this: without it, what was sent would seem to be gone, should
       // the app be closed now.

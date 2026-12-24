@@ -1767,6 +1767,10 @@ def renew(request):
         return {"error": "it could not be fetched: %s" % (short(got.stderr.decode("utf-8", "replace"), 200) or "curl failed")}
     if hashlib.sha256(got.stdout).hexdigest() != digest:
         return {"error": "what was fetched is not the helper that belongs to the app; nothing changed"}
+    for name in os.listdir(HOME):  # of one that was killed
+        old = os.path.join(HOME, name)
+        if re.fullmatch(r"new-\w+-\d+\.py", name) and time.time() - os.stat(old).st_mtime > 3600:
+            remove(old)
     path = os.path.join(HOME, "new-%s-%d.py" % (digest[:12], os.getpid()))
     try:
         replace(path, got.stdout.decode("utf-8"))
@@ -1909,16 +1913,19 @@ def with_hooks(settings, install, allow=False):
     Claude run the helper without asking each time."""
     settings = json.loads(json.dumps(settings))
     hooks = settings.get("hooks", {})
-    for event in list(hooks):
+    ours = [(event, dict({"matcher": matcher} if matcher else {}, hooks=[dict({"type": "command", "command": "%s hook %s" % (shlex.quote(SELF), name)}, **more)]))
+            for event, matcher, name, more in ENTRIES]
+    there = [(event, group) for event in hooks for group in hooks[event] if any(SELF in h.get("command", "") for h in group.get("hooks", []))]
+    # Already as it should be: then the author's own order stays.
+    as_it_is = install and sorted(map(json.dumps, there)) == sorted(map(json.dumps, ours))
+    for event in list(hooks) if not as_it_is else []:
         for group in hooks[event]:
             group["hooks"] = [h for h in group.get("hooks", []) if SELF not in h.get("command", "")]
         hooks[event] = [g for g in hooks[event] if g["hooks"]]
         if not hooks[event]:
             del hooks[event]
-    if install:
-        for event, matcher, name, more in ENTRIES:
-            group = {"matcher": matcher} if matcher else {}
-            group["hooks"] = [dict({"type": "command", "command": "%s hook %s" % (shlex.quote(SELF), name)}, **more)]
+    if install and not as_it_is:
+        for event, group in ours:
             hooks.setdefault(event, []).append(group)
     if hooks:
         settings["hooks"] = hooks
@@ -1953,13 +1960,21 @@ def laid_out(settings):
     return json.dumps(settings, ensure_ascii=False, indent=2) + "\n"
 
 
-def put_in_place():
-    """Makes this file the helper that is used."""
+def prepared():
+    """This file, ready to be the helper that is used, beside its place."""
     source = read(os.path.abspath(__file__))
     python = next((p for p in ("/usr/bin/python3", sys.executable) if os.path.exists(p) and subprocess.run(
         [p, "-c", "import sys; sys.exit(sys.version_info < (3, 6))"], stderr=subprocess.DEVNULL).returncode == 0), sys.executable)
-    replace(SELF, "#!%s -I\n" % python + source.split("\n", 1)[1])
-    os.chmod(SELF, 0o700)
+    path = "%s.%d.new" % (os.path.realpath(SELF), os.getpid())
+    replace(path, "#!%s -I\n" % python + source.split("\n", 1)[1])
+    os.chmod(path, 0o700)
+    return path
+
+
+def put_in_place(path):
+    """Makes what is [prepared] the helper that is used. Takes no more room on
+    the disk."""
+    os.replace(path, os.path.realpath(SELF))
     if not os.path.islink(ANSWERS):
         os.symlink(os.path.basename(SELF), ANSWERS)
 
@@ -1978,7 +1993,8 @@ def renewal():
     import difflib
     try:
         seen = heard().get("seen")
-        path = load(os.path.join(HOME, "installed.json"), {}).get("settings") or os.path.join(os.path.expanduser("~/.claude"), "settings.json")
+        noted = load(os.path.join(HOME, "installed.json"))
+        path = isinstance(noted, dict) and noted.get("settings") or os.path.join(os.path.expanduser("~/.claude"), "settings.json")
         old = read(path)
         try:
             settings = json.loads(old) if old and old.strip() else {}
@@ -1991,12 +2007,16 @@ def renewal():
             reply = {"result": "asks", "path": path, "change": change}
         else:
             # In this order: cut off in between, the app offers it again.
-            if change:
-                save_settings(path, old, laid_out(new))
-            put_in_place()
+            ready = prepared()
+            try:
+                if change:
+                    save_settings(path, old, laid_out(new))
+                put_in_place(ready)
+            finally:
+                remove(ready)
             take_over(SELF)
             reply = {"result": "renewed", "release": RELEASE}
-    except (Trouble, OSError) as e:
+    except (Trouble, OSError, ValueError) as e:
         reply = {"error": str(e)}
     say(json.dumps(clean(reply)))
 
@@ -2026,7 +2046,7 @@ def install(yes, on=True, allow=False):
             say("Nothing changed yet. To do it, run this again with --yes.")
             return
     if on and yes:
-        put_in_place()
+        put_in_place(prepared())
         save(os.path.join(HOME, "installed.json"), {"settings": os.path.abspath(path)})  # for renewal()
         take_over(SELF)
         if new == settings:

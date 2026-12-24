@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pocket_decisions/main.dart';
 import 'package:pocket_decisions/models/machine.dart';
 import 'package:pocket_decisions/models/overview.dart';
 import 'package:pocket_decisions/models/pending.dart';
@@ -1571,6 +1572,134 @@ void main() {
       await end(t, d);
     });
 
+    testWidgets('is asked about, and told of, wherever the author is by then', (t) async {
+      fake
+        ..release = '0.3.9'
+        ..projects = [for (var i = 0; i < 12; i++) project('p$i', 'Project $i')];
+      fake.reply = (r) => r['op'] != 'renew'
+          ? null
+          : r['seen'] == null
+          ? {'version': 1, 'result': 'asks', 'path': '/x', 'change': '+ a'}
+          : {'version': 1, 'result': 'asks', 'path': '/x', 'change': '+ b'};
+      final d = await start(t, fake, size: const Size(320, 568));
+      fake.hold = Completer<void>();
+      await t.tap(find.text('Renew'));
+      await t.pump();
+      await t.drag(find.byType(ListView), const Offset(0, -1500));
+      await t.pump();
+      expect(find.textContaining('Renewing'), findsNothing);
+      fake.hold!.complete();
+      fake.hold = null;
+      await t.pumpAndSettle();
+      await tap(t, find.text('Change and renew'));
+      expect(find.textContaining('changed just now'), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('may have been renewed though the reply was lost', (t) async {
+      fake.release = '0.3.9';
+      fake.reply = (r) {
+        if (r['op'] != 'renew') return null;
+        fake.release = helperRelease;
+        throw LinkError('Lab server did not answer in time.');
+      };
+      final d = await start(t, fake);
+      await tap(t, find.text('Renew'));
+      expect(find.textContaining('is renewed'), findsOneWidget);
+      expect(find.textContaining(older), findsNothing);
+      await end(t, d);
+      fake.release = '0.3.9';
+      fake.reply = (r) => r['op'] == 'renew' ? throw (fake.error = LinkError('Lab server did not answer in time.')) : null;
+      final again = await start(t, fake);
+      await tap(t, find.text('Renew'));
+      expect(find.text('It is not known whether the helper was renewed: Lab server did not answer in time.'), findsOneWidget);
+      await end(t, again);
+    });
+
+    testWidgets('does not wait for another machine, which is asked again too', (t) async {
+      final other = Machine(id: 'm2', label: 'Office', hostname: 'office.example.org', username: 'ada');
+      await start(t, fake, machines: [lab, other]).then((d) => end(t, d)); // the storage
+      final second = FakeMachine();
+      fake.release = '0.3.9';
+      fake.reply = (r) {
+        if (r['op'] != 'renew') return null;
+        fake.release = helperRelease;
+        return {'version': 1, 'result': 'renewed'};
+      };
+      final d = Decisions(link: (m) => m.id == 'm1' ? fake : second);
+      await d.load();
+      await d.syncAll();
+      second
+        ..asked.clear()
+        ..hold = Completer<void>();
+      final first = d.renew(lab);
+      await expectLater(d.renew(lab), throwsA(isA<LinkError>()));
+      expect(await first, isNull);
+      expect(d.renewing('m1'), isFalse);
+      expect(d.state('m1').overview!.outdated, isFalse);
+      expect(second.asked, hasLength(1));
+      expect(sent('renew'), hasLength(1));
+      second.hold!.complete();
+      await t.pumpAndSettle();
+      d.dispose();
+    });
+
+    testWidgets('is named on the pages of machines and their setup, and where it is missed', (t) async {
+      fake
+        ..release = '0.3.9'
+        ..takesMessages = false;
+      final d = await start(t, fake);
+      await tap(t, find.byTooltip('Machines'));
+      expect(find.textContaining(older), findsOneWidget);
+      await tap(t, find.text('By hand'));
+      expect(find.textContaining(older), findsOneWidget);
+      expect(find.text('By hand'), findsNothing);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      await t.pageBack();
+      await t.pumpAndSettle();
+      fake.error = LinkError('No network.');
+      await tap(t, find.text('Bridge monitoring'));
+      await tap(t, find.text('Write to Claude'));
+      await d.syncAll();
+      await t.pumpAndSettle();
+      expect(find.textContaining(older), findsOneWidget, reason: 'why nothing can be sent');
+      await end(t, d);
+    });
+
+    testWidgets('may have been renewed since the app was closed', (t) async {
+      fake.release = '0.3.9';
+      final d = await start(t, fake);
+      await end(t, d);
+      fake.hold = Completer<void>();
+      final again = Decisions(link: (_) => fake);
+      addTearDown(again.dispose);
+      await t.pumpWidget(PocketDecisionsApp(key: UniqueKey(), decisions: again));
+      for (var i = 0; i < 10; i++) {
+        await t.pump(const Duration(milliseconds: 100)); // it doesn't settle: it is busy
+      }
+      expect(find.text('Bridge monitoring'), findsOneWidget);
+      expect(find.textContaining(older), findsNothing);
+      fake.hold!.complete();
+      fake.hold = null;
+      await t.pumpAndSettle();
+      expect(find.textContaining(older), findsOneWidget);
+      await end(t, again);
+    });
+
+    testWidgets('can be agreed to with very large letters', (t) async {
+      fake.release = '0.3.9';
+      fake.reply = (r) => r['op'] == 'renew' ? {'version': 1, 'result': 'asks', 'path': '/home/ada/.claude/settings.json', 'change': '+ a\n' * 20} : null;
+      final d = await start(t, fake, size: const Size(320, 568));
+      await t.tap(find.text('Renew'));
+      t.platformDispatcher.textScaleFactorTestValue = 3.2;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await t.pumpAndSettle();
+      await tap(t, find.text('Cancel'));
+      expect(find.byType(AlertDialog), findsNothing);
+      await end(t, d);
+    });
+
     testWidgets('is said of only when it is one', (t) async {
       for (final release in [helperRelease, '0.10.0', '0.40.0', '1.0.0', '$helperRelease.1']) {
         fake.release = release;
@@ -1802,18 +1931,30 @@ void main() {
     }
   });
 
-  test('italic text is told from a lone asterisk', () {
+  test('bold and italic text is told from other asterisks', () {
     for (final (text, shown) in [
       ('The menu has *Export*.', 'The menu has <Export>.'),
-      ('*All of it* is (*really*) done', '<All of it> is (<really>) done'),
-      for (final s in ['2 * 3 * 4', '*.py and *.md', 'a*b*c', 'x *= 2, y *= 3', 'only *one']) (s, s),
-      ('**bold** and *not*', 'bold and <not>'),
-      ('`a *b* c`', 'a *b* c'),
+      ('*All of it* is (*really*) done, *so*: "*yes*"', '<All of it> is (<really>) done, <so>: "<yes>"'),
+      ('*Érde* und *weiter*', '<Érde> und <weiter>'),
+      ('**bold** and *not*, **a b**.', '[bold] and <not>, [a b].'),
+      for (final s in [
+        '2 * 3 * 4', 'a*b*c', 'x *= 2, y *= 3', 'only *one', '*.py and *.md', '*.py,*.md', //
+        'src/*.py and lib/*.py', '/data/*/raw and /data/*/clean', 'SELECT *, a.* FROM t', 'rm run_* and test_*',
+        'src/**/*.py and lib/**/*.py', '**/*.py and **/*.md', 'src/** and lib/**', '2 ** 3 ** 4', '2**3**4', //
+        'rm *a*b', 'rm data/*old logs/run*', '**a**b', '**a ** b',
+      ])
+        (s, s),
     ]) {
       final spans = Prose.inline(text, null).children!.cast<TextSpan>();
-      expect([for (final s in spans) s.style?.fontStyle == FontStyle.italic ? '<${s.text}>' : s.text].join(), shown);
-      if (!text.contains('`')) expect(Prose.plain(text), shown.replaceAll(RegExp('[<>]'), ''));
+      expect([
+        for (final s in spans)
+          s.style?.fontStyle == FontStyle.italic ? '<${s.text}>' : s.style?.fontWeight == FontWeight.bold ? '[${s.text}]' : s.text,
+      ].join(), shown);
+      expect(Prose.plain(text), shown.replaceAll(RegExp(r'[<>\[\]]'), ''));
     }
+    // Code is as it is, also at the beginning of a message on the overview.
+    expect(Prose.plain('Delete `src/*.o` and `lib/*.a`, **not `x`**?\n\n`a *b* c`'), 'Delete src/*.o and lib/*.a, not x? a *b* c');
+    expect(Prose.inline('`a *b* c`', null).children!.cast<TextSpan>().single.text, 'a *b* c');
   });
 
   test('the version is the same everywhere', () {
@@ -1827,6 +1968,7 @@ void main() {
     expect(sha256.convert(file.readAsBytesSync()).toString(), helperSha256,
         reason: 'The helper changed: put its new SHA-256 in lib/version.dart, and this release as its RELEASE and as helperRelease.');
     expect(file.readAsStringSync(), contains('\nRELEASE = "$helperRelease"'));
+    expect(Overview({'release': appVersion}).outdated, isFalse, reason: 'or no app could renew it');
   });
 }
 
