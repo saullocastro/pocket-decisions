@@ -95,12 +95,14 @@ class _MachineSetupScreenState extends State<MachineSetupScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          HelperNotice(m, setup: false),
           Text('Run these once in a terminal on ${m.title}, in Pocket SSH for example.', style: text.bodyLarge),
           const SizedBox(height: 20),
           step(
             '1. Install the helper',
             'The first command only shows what would change in Claude Code\'s settings. The second makes the change. '
-                'With "--allow", Claude may read your answers without asking you each time; leave it out to be asked.',
+                'With "--allow", Claude may read your answers without asking you each time; leave it out to be asked. '
+                'Later versions of the helper can be fetched from the app.',
             [showCommand, installCommand],
           ),
           step(

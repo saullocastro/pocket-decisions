@@ -15,6 +15,7 @@ import 'package:pocket_decisions/services/decisions.dart';
 import 'package:pocket_decisions/services/keys.dart';
 import 'package:pocket_decisions/services/link.dart';
 import 'package:pocket_decisions/services/store.dart';
+import 'package:pocket_decisions/version.dart';
 
 final python = Platform.environment['POCKET_TEST_PYTHON'] ?? 'python3';
 
@@ -363,6 +364,26 @@ void main() {
     expect(lines.first, 'ssh-rsa AAAA other');
     expect(lines.last, startsWith('restrict,command="~/.pocket-decisions/bin/pocket-decisions app" ssh-ed25519 AAAA'));
     expect(lines, hasLength(2));
+  });
+
+  test('the helper there is replaced by the one of this app', () async {
+    // In place of the one that is published; the tests stand in for curl.
+    Directory('${home.path}/bin').createSync();
+    file('bin/curl').writeAsStringSync('#!/bin/sh\ncat "${Directory.current.path}/helper/pocket_decisions.py"\n');
+    await Process.run('chmod', ['700', file('bin/curl').path]);
+    expect(d.state(machine.id).overview!.outdated, isFalse);
+    expect(d.state(machine.id).overview!.renews, isTrue);
+    final change = (await d.renew(machine))!;
+    expect(change.path, endsWith('/.claude/settings.json'));
+    expect(change.change, contains('SessionStart'));
+    expect(file('.pocket-decisions/bin/pocket-decisions').existsSync(), isFalse);
+    expect(await d.renew(machine, seen: change), isNull);
+    expect(file('.pocket-decisions/bin/pocket-decisions').readAsStringSync(), contains('RELEASE = "$helperRelease"'));
+    expect(file('.claude/settings.json').readAsStringSync(), contains('hook wait'));
+    expect(await d.renew(machine), isNull);
+    file('bin/curl').writeAsStringSync('#!/bin/sh\necho "import os"\n');
+    await expectLater(d.renew(machine), throwsA(isA<LinkError>().having((e) => e.message, 'message', contains('not the helper that belongs'))));
+    expect(d.renewing(machine.id), isFalse);
   });
 
   test('drafts survive', () async {

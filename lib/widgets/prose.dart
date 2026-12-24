@@ -1,7 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 /// Shows the little markup that questions use: paragraphs, headings,
-/// lists, code and bold text. Anything else is shown as it was written.
+/// lists, code, bold and italic text. Anything else is shown as it was written.
 class Prose extends StatelessWidget {
   const Prose(this.text, {super.key, this.style});
 
@@ -96,17 +96,30 @@ class Prose extends StatelessWidget {
       .where((l) => !RegExp(r'^\s*(`{3,}|~{3,}|\|?[\s|:-]*$)').hasMatch(l))
       .map((l) => l.trim().replaceFirst(RegExp(r'^#+\s+'), ''))
       .join(' ')
-      .replaceAll(RegExp(r'`|\*\*'), '');
+      .replaceAllMapped(_marked, _words);
 
-  /// Bold and `code` within a line.
+  /// Bold and italic only where it can't be anything else: names of files, as
+  /// in src/**/*.py, and products have asterisks too.
+  static final _marked = RegExp(
+    '`([^`]+)`'
+    r'|(?<!\w)\*\*(?=[^\s*/]|/\w(?:(?!\*\*).)*(?<![\s/])\*\*(?!/))((?:(?!\*\*).)+)(?<!\s)\*\*(?!\w)'
+    r'|(?<=^|[\s(\["\u201c\u2018])\*(?=[\p{L}\p{N}("\u201c\u2018])([^*`]+)(?<!\s)\*(?=[)\]"\u201d\u2019.,;:!?\u2026]*(?:\s|$))',
+    unicode: true,
+  );
+
+  static String _words(Match m) => m[1] ?? (m[2] ?? m[3]!).replaceAllMapped(_marked, _words);
+
+  /// Bold, italic and `code` within a line.
   static TextSpan inline(String text, TextStyle? base) {
     final spans = <TextSpan>[];
     var end = 0;
-    for (final m in RegExp(r'`([^`]+)`|\*\*(.+?)\*\*').allMatches(text)) {
+    for (final m in _marked.allMatches(text)) {
       if (m.start > end) spans.add(TextSpan(text: text.substring(end, m.start)));
       spans.add(m.group(1) != null
           ? TextSpan(text: m.group(1), style: const TextStyle(fontFamily: 'monospace'))
-          : TextSpan(text: m.group(2), style: const TextStyle(fontWeight: FontWeight.bold)));
+          : m.group(2) != null
+          ? TextSpan(text: m.group(2), style: const TextStyle(fontWeight: FontWeight.bold))
+          : TextSpan(text: m.group(3), style: const TextStyle(fontStyle: FontStyle.italic)));
       end = m.end;
     }
     if (end < text.length) spans.add(TextSpan(text: text.substring(end)));

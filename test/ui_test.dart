@@ -2,10 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pocket_decisions/main.dart';
 import 'package:pocket_decisions/models/machine.dart';
 import 'package:pocket_decisions/models/overview.dart';
 import 'package:pocket_decisions/models/pending.dart';
@@ -1418,16 +1420,53 @@ void main() {
     });
 
     testWidgets('needs a newer helper', (t) async {
-      fake.takesMessages = false;
+      fake
+        ..takesMessages = false
+        ..renews = false
+        ..release = null;
       (fake.projects.single['session'] as Map)['turn'] = null;
       final d = await start(t, fake);
       await tap(t, find.text('Bridge monitoring'));
       await tap(t, find.text('Write to Claude'));
+      expect(find.text('How does it stand?'), findsNothing);
       await t.enterText(find.byType(TextField), 'Go on.');
       await t.pump();
-      expect(find.textContaining('too old for messages'), findsOneWidget);
+      expect(find.textContaining('Run the two commands of step 1'), findsOneWidget);
       expect(find.textContaining('is idle, or waits for a background job'), findsOneWidget);
       expect(send(t).onPressed, isNull);
+      await end(t, d);
+    });
+
+    testWidgets('can begin with a phrase that fits, which is not sent by itself', (t) async {
+      final d = await start(t, fake);
+      Future<void> look(String? work, List<String> there, List<String> not) async {
+        fake.projects = [project('bridge', 'Bridge monitoring', more: {'work': work, 'session': stopped(state: there.contains('What next?') ? 'idle' : 'working')})];
+        await d.syncAll();
+        await t.pumpAndSettle();
+        for (final l in there) {
+          expect(find.text(l), findsOneWidget, reason: '$work: $l');
+        }
+        for (final l in not) {
+          expect(find.text(l), findsNothing, reason: '$work: $l');
+        }
+      }
+
+      await tap(t, find.text('Bridge monitoring'));
+      await tap(t, find.text('Write to Claude'));
+      await look('finished', ['What next?', 'How does it stand?', 'Check it'], ['Go on']);
+      await look(null, ['How does it stand?'], ['Go on', 'What next?', 'Check it']);
+      await look('paused', ['Go on', 'What next?', 'How does it stand?', 'Check it'], []);
+      await tap(t, find.text('Go on'));
+      expect(note(t), 'Go on as you proposed.');
+      expect(find.text('What next?'), findsNothing);
+      expect(sent('ask'), isEmpty);
+      await t.enterText(find.byType(TextField), '');
+      await t.pump();
+      expect(find.text('What next?'), findsOneWidget);
+      await tap(t, find.text('Go on'));
+      await t.enterText(find.byType(TextField), '${note(t)} But no plots yet.');
+      await tap(t, find.text('Send'));
+      expect(sent('ask').single['note'], 'Go on as you proposed. But no plots yet.');
       await end(t, d);
     });
 
@@ -1458,6 +1497,239 @@ void main() {
       expect(find.text('Send').hitTestable(), findsOneWidget);
       expect(t.takeException(), isNull);
       await end(t, d);
+    });
+  });
+
+  group('a helper older than the app', () {
+    const older = 'The helper on Lab server is older than this app.';
+
+    testWidgets('is renewed from the overview', (t) async {
+      fake.release = '0.3.9';
+      final d = await start(t, fake);
+      expect(find.textContaining(older), findsOneWidget);
+      fake.reply = (r) {
+        if (r['op'] != 'renew') return null;
+        fake.release = helperRelease;
+        return {'version': 1, 'result': 'renewed', 'release': helperRelease};
+      };
+      fake.hold = Completer<void>();
+      await t.tap(find.text('Renew'));
+      await t.pump();
+      expect(find.text('Renewing the helper on Lab server…'), findsOneWidget);
+      expect(t.widget<TextButton>(find.widgetWithText(TextButton, 'Renew')).onPressed, isNull);
+      fake.hold!.complete();
+      fake.hold = null;
+      await t.pumpAndSettle();
+      expect(sent('renew').single, {'op': 'renew', 'release': appVersion, 'sha256': helperSha256});
+      expect(find.textContaining('is renewed'), findsOneWidget);
+      expect(find.textContaining(older), findsNothing);
+      await end(t, d);
+    });
+
+    testWidgets('changes the settings only once the author has seen how', (t) async {
+      fake.release = '0.3.9';
+      const change = '--- now\n+++ then\n+  "Notification": []';
+      fake.reply = (r) => r['op'] != 'renew'
+          ? null
+          : r['seen'] == change
+          ? {'version': 1, 'result': 'renewed'}
+          : {'version': 1, 'result': 'asks', 'path': '/home/ada/.claude/settings.json', 'change': change};
+      final d = await start(t, fake);
+      await tap(t, find.text('Renew'));
+      expect(find.textContaining('/home/ada/.claude/settings.json'), findsOneWidget);
+      expect(find.textContaining('"Notification"'), findsOneWidget);
+      await tap(t, find.text('Cancel'));
+      expect(sent('renew'), hasLength(1));
+      expect(find.textContaining('is renewed'), findsNothing);
+      await tap(t, find.text('Renew'));
+      await tap(t, find.text('Change and renew'));
+      expect(sent('renew').last['seen'], change);
+      expect(find.textContaining('is renewed'), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('says why it was not renewed, and lets one try again', (t) async {
+      fake.release = '0.3.9';
+      fake.reply = (r) => r['op'] == 'renew' ? {'version': 1, 'error': 'it could not be fetched: no such host'} : null;
+      final d = await start(t, fake);
+      await tap(t, find.text('Renew'));
+      expect(find.text('Not renewed. Lab server: it could not be fetched: no such host.'), findsOneWidget);
+      expect(t.widget<TextButton>(find.widgetWithText(TextButton, 'Renew')).onPressed, isNotNull);
+      await tap(t, find.text('By hand'));
+      expect(find.text('Set up Lab server'), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('that can\'t renew itself is renewed by hand', (t) async {
+      fake
+        ..release = null
+        ..renews = false;
+      final d = await start(t, fake);
+      expect(find.textContaining('Run the two commands of step 1'), findsOneWidget);
+      expect(find.text('Renew'), findsNothing);
+      await tap(t, find.text('Set up'));
+      expect(find.text('Set up Lab server'), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('is asked about, and told of, wherever the author is by then', (t) async {
+      fake
+        ..release = '0.3.9'
+        ..projects = [for (var i = 0; i < 12; i++) project('p$i', 'Project $i')];
+      fake.reply = (r) => r['op'] != 'renew'
+          ? null
+          : r['seen'] == null
+          ? {'version': 1, 'result': 'asks', 'path': '/x', 'change': '+ a'}
+          : {'version': 1, 'result': 'asks', 'path': '/x', 'change': '+ b'};
+      final d = await start(t, fake, size: const Size(320, 568));
+      fake.hold = Completer<void>();
+      await t.tap(find.text('Renew'));
+      await t.pump();
+      await t.drag(find.byType(ListView), const Offset(0, -1500));
+      await t.pump();
+      expect(find.textContaining('Renewing'), findsNothing);
+      fake.hold!.complete();
+      fake.hold = null;
+      await t.pumpAndSettle();
+      await tap(t, find.text('Change and renew'));
+      expect(find.textContaining('changed just now'), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('may have been renewed though the reply was lost', (t) async {
+      fake.release = '0.3.9';
+      fake.reply = (r) {
+        if (r['op'] != 'renew') return null;
+        fake.release = helperRelease;
+        throw LinkError('Lab server did not answer in time.');
+      };
+      final d = await start(t, fake);
+      await tap(t, find.text('Renew'));
+      expect(find.textContaining('is renewed'), findsOneWidget);
+      expect(find.textContaining(older), findsNothing);
+      await end(t, d);
+      fake.release = '0.3.9';
+      fake.reply = (r) => r['op'] == 'renew' ? throw (fake.error = LinkError('Lab server did not answer in time.')) : null;
+      final again = await start(t, fake);
+      await tap(t, find.text('Renew'));
+      expect(find.text('It is not known whether the helper was renewed: Lab server did not answer in time.'), findsOneWidget);
+      await end(t, again);
+      // It did say so, whatever comes after.
+      fake
+        ..error = null
+        ..reply = (r) {
+          if (r['op'] != 'renew') return null;
+          fake.error = LinkError('No network.');
+          return {'version': 1, 'error': 'there is no curl here to fetch it with'};
+        };
+      final last = await start(t, fake);
+      await tap(t, find.text('Renew'));
+      expect(find.text('Not renewed. Lab server: there is no curl here to fetch it with.'), findsOneWidget);
+      await end(t, last);
+    });
+
+    testWidgets('does not wait for another machine, which is asked again too', (t) async {
+      final other = Machine(id: 'm2', label: 'Office', hostname: 'office.example.org', username: 'ada');
+      await start(t, fake, machines: [lab, other]).then((d) => end(t, d)); // the storage
+      final second = FakeMachine();
+      fake.release = '0.3.9';
+      fake.reply = (r) {
+        if (r['op'] != 'renew') return null;
+        fake.release = helperRelease;
+        return {'version': 1, 'result': 'renewed'};
+      };
+      final d = Decisions(link: (m) => m.id == 'm1' ? fake : second);
+      await d.load();
+      await d.syncAll();
+      second
+        ..asked.clear()
+        ..hold = Completer<void>();
+      final first = d.renew(lab);
+      await expectLater(d.renew(lab), throwsA(isA<LinkError>()));
+      expect(await first, isNull);
+      expect(d.renewing('m1'), isFalse);
+      expect(d.state('m1').overview!.outdated, isFalse);
+      expect(second.asked, hasLength(1));
+      expect(sent('renew'), hasLength(1));
+      second.hold!.complete();
+      await t.pumpAndSettle();
+      d.dispose();
+    });
+
+    testWidgets('is named on the pages of machines and their setup, and where it is missed', (t) async {
+      fake
+        ..release = '0.3.9'
+        ..takesMessages = false;
+      final d = await start(t, fake);
+      await tap(t, find.byTooltip('Machines'));
+      expect(find.textContaining(older), findsOneWidget);
+      await tap(t, find.text('By hand'));
+      expect(find.textContaining(older), findsOneWidget);
+      expect(find.text('By hand'), findsNothing);
+      await t.pageBack();
+      await t.pumpAndSettle();
+      await t.pageBack();
+      await t.pumpAndSettle();
+      fake.error = LinkError('No network.');
+      await tap(t, find.text('Bridge monitoring'));
+      await tap(t, find.text('Write to Claude'));
+      await d.syncAll();
+      await t.pumpAndSettle();
+      expect(find.textContaining(older), findsOneWidget, reason: 'why nothing can be sent');
+      await end(t, d);
+    });
+
+    testWidgets('may have been renewed since the app was closed', (t) async {
+      fake.release = '0.3.9';
+      final d = await start(t, fake);
+      await end(t, d);
+      fake.hold = Completer<void>();
+      final again = Decisions(link: (_) => fake);
+      addTearDown(again.dispose);
+      await t.pumpWidget(PocketDecisionsApp(key: UniqueKey(), decisions: again));
+      for (var i = 0; i < 10; i++) {
+        await t.pump(const Duration(milliseconds: 100)); // it doesn't settle: it is busy
+      }
+      expect(find.text('Bridge monitoring'), findsOneWidget);
+      expect(find.textContaining(older), findsNothing);
+      fake.hold!.complete();
+      fake.hold = null;
+      await t.pumpAndSettle();
+      expect(find.textContaining(older), findsOneWidget);
+      await end(t, again);
+    });
+
+    testWidgets('can be agreed to with very large letters', (t) async {
+      fake.release = '0.3.9';
+      fake.reply = (r) => r['op'] == 'renew' ? {'version': 1, 'result': 'asks', 'path': '/home/ada/.claude/settings.json', 'change': '+ a\n' * 20} : null;
+      final d = await start(t, fake, size: const Size(320, 568));
+      await t.tap(find.text('Renew'));
+      t.platformDispatcher.textScaleFactorTestValue = 3.2;
+      addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+      await t.pumpAndSettle();
+      await tap(t, find.text('Cancel'));
+      expect(find.byType(AlertDialog), findsNothing);
+      await end(t, d);
+    });
+
+    testWidgets('is said of only when it is one', (t) async {
+      for (final release in [helperRelease, '0.10.0', '0.40.0', '1.0.0', '$helperRelease.1']) {
+        fake.release = release;
+        final d = await start(t, fake);
+        expect(find.textContaining(older), findsNothing, reason: release);
+        await end(t, d);
+      }
+      for (final release in ['0.3.10', '0.0.99', 'x', '']) {
+        fake.release = release;
+        final d = await start(t, fake);
+        expect(find.textContaining(older), findsOneWidget, reason: release);
+        fake.error = LinkError('No network.');
+        await d.syncAll();
+        await t.pumpAndSettle();
+        expect(find.textContaining(older), findsNothing, reason: 'not known now');
+        fake.error = null;
+        await end(t, d);
+      }
     });
   });
 
@@ -1671,10 +1943,51 @@ void main() {
     }
   });
 
+  test('bold and italic text is told from other asterisks', () {
+    for (final (text, shown) in [
+      ('The menu has *Export*.', 'The menu has <Export>.'),
+      ('*All of it* is (*really*) done, *so*: "*yes*"', '<All of it> is (<really>) done, <so>: "<yes>"'),
+      ('*Érde* und *weiter*', '<Érde> und <weiter>'),
+      ('**bold** and *not*, **a b**.', '[bold] and <not>, [a b].'),
+      ('**Yes**/**No**, **Q12**/**Q13**: and/**or**', '[Yes]/[No], [Q12]/[Q13]: and/[or]'),
+      ('**/compact** now, **/data/raw** is full', '[/compact] now, [/data/raw] is full'),
+      ('**Note:** a **b**-c (**d**)', '[Note:] a [b]-c ([d])'),
+      for (final s in [
+        '2 * 3 * 4', 'a*b*c', 'x *= 2, y *= 3', 'only *one', '*.py and *.md', '*.py,*.md', //
+        'src/*.py and lib/*.py', '/data/*/raw and /data/*/clean', 'SELECT *, a.* FROM t', 'rm run_* and test_*',
+        'src/**/*.py and lib/**/*.py', '**/*.py and **/*.md', 'src/** and lib/**', '2 ** 3 ** 4', '2**3**4', 'skip **/node_modules/**', '**/a/** and **/dist/**', '**/tests and src/** too', //
+        'rm *a*b', 'rm data/*old logs/run*', '**a**b', '**a ** b',
+      ])
+        (s, s),
+    ]) {
+      final spans = Prose.inline(text, null).children!.cast<TextSpan>();
+      expect([
+        for (final s in spans)
+          s.style?.fontStyle == FontStyle.italic ? '<${s.text}>' : s.style?.fontWeight == FontWeight.bold ? '[${s.text}]' : s.text,
+      ].join(), shown);
+      expect(Prose.plain(text), shown.replaceAll(RegExp(r'[<>\[\]]'), ''));
+    }
+    // Code is as it is, also at the beginning of a message on the overview.
+    expect(Prose.plain('Delete `src/*.o` and `lib/*.a`, **not `x`**?\n\n`a *b* c`'), 'Delete src/*.o and lib/*.a, not x? a *b* c');
+    // Not in a time that grows with the square of the length.
+    final time = Stopwatch()..start();
+    Prose.inline('**a ' * 10000, null);
+    expect(time.elapsedMilliseconds, lessThan(500));
+    expect(Prose.inline('`a *b* c`', null).children!.cast<TextSpan>().single.text, 'a *b* c');
+  });
+
   test('the version is the same everywhere', () {
     final pubspec = File('pubspec.yaml').readAsStringSync();
     expect(RegExp(r'^version: ([\d.]+)\+', multiLine: true).firstMatch(pubspec)!.group(1), appVersion);
     expect(File('CITATION.cff').readAsStringSync(), contains('\nversion: "$appVersion"\n'));
+  });
+
+  test('the app knows its helper', () {
+    final file = File('helper/pocket_decisions.py');
+    expect(sha256.convert(file.readAsBytesSync()).toString(), helperSha256,
+        reason: 'The helper changed: put its new SHA-256 in lib/version.dart, and this release as its RELEASE and as helperRelease.');
+    expect(file.readAsStringSync(), contains('\nRELEASE = "$helperRelease"'));
+    expect(Overview({'release': appVersion}).outdated, isFalse, reason: 'or no app could renew it');
   });
 }
 

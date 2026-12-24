@@ -20,7 +20,7 @@ It has two parts: the app, and a helper on each machine, one Python file. [FORMA
 2. In the app, add a machine. It shows three commands to run there once, in a terminal such as [Pocket SSH](https://github.com/saullocastro/pocket-ssh): two for the helper, one to let the phone in.
 3. Choose which folders are projects.
 
-The phone has an SSH key of its own. On the machine it can only talk to the helper: no shell, no forwarding. To shut the phone out, delete the line that ends in `pocket-decisions` from `~/.ssh/authorized_keys`.
+The phone has an SSH key of its own. On the machine it can only talk to the helper: no shell, no forwarding. The helper can replace itself when the app asks for it, but only with a release published here. To shut the phone out, delete the line that ends in `pocket-decisions` from `~/.ssh/authorized_keys`.
 
 ## What a session is doing
 
@@ -57,7 +57,7 @@ python3 pocket_decisions.py install --allow --yes
 ~/.pocket-decisions/bin/pocket-decisions add ~/path/to/project
 ```
 
-`--allow` also lets Claude read your answers and close questions without asking you. Without it, Claude asks before reading your first answer. To renew the helper, fetch it and run `install` again; sessions may stay open. Where machines share a home folder, sessions on the others get the new one after their next turn. `uninstall` takes it all out again. What it knows is in `~/.pocket-decisions`.
+`--allow` also lets Claude read your answers and close questions without asking you. Without it, Claude asks before reading your first answer. To renew the helper, tap *Renew* in the app, or fetch it and run `install` again; sessions may stay open. The app has it fetched with `curl` from the tag of the app's own version, and compared with the checksum the app carries. If the settings have to change for it, the app shows how, and it is done only once you agree. Where machines share a home folder, sessions on the others get the new one after their next turn. `uninstall` takes it all out again. What it knows is in `~/.pocket-decisions`.
 
 ## Building
 
@@ -74,7 +74,7 @@ The notifications are tried on an emulated phone by `tool/phone_check.py`; CI do
 
 ### Releasing
 
-A new `version:` in `pubspec.yaml` on `main` is the release, with `lib/version.dart`, `CITATION.cff` and a `## X.Y.Z (date)` section in `CHANGELOG.md` to match. CI builds both apps, makes the tag and publishes the release. The APK is signed with a key that is only in the repository's Actions secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Its certificate has to match `tool/release-cert-sha256.txt`. Other builds are signed with a throwaway key, and don't install over a release.
+A new `version:` in `pubspec.yaml` on `main` is the release, with `lib/version.dart`, `CITATION.cff` and a `## X.Y.Z (date)` section in `CHANGELOG.md` to match. If the helper changed, its `RELEASE` becomes that version too, and `helperRelease` and `helperSha256` in `lib/version.dart` follow; a test compares them, and CI checks that no helper differs from the one published under its `RELEASE`. CI builds both apps, makes the tag and publishes the release. The APK is signed with a key that is only in the repository's Actions secrets: `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD`. Its certificate has to match `tool/release-cert-sha256.txt`. Other builds are signed with a throwaway key, and don't install over a release.
 
 ## Authors
 

@@ -27,6 +27,8 @@ import time
 HOME = os.environ.get("POCKET_DECISIONS_HOME") or os.path.expanduser("~/.pocket-decisions")
 SELF = os.path.join(HOME, "bin", "pocket-decisions")
 ANSWERS = os.path.join(HOME, "bin", "pocket-answers")  # the same, for Claude's commands only
+RELEASE = "0.4.0"  # of the app: the one in which this file changed last
+SOURCE = "https://raw.githubusercontent.com/saullocastro/pocket-decisions/v%s/helper/pocket_decisions.py"
 MAIN = "QUESTION_TO_AUTHOR.md"
 NAME = re.compile(r"QUESTION_TO_AUTHOR(\.[\w-]+)?\.md")
 ID = re.compile(r"[a-z0-9]{6,32}")
@@ -1629,7 +1631,7 @@ def overview(_):
     # Where Claude runs, but in none of the projects.
     places = {os.path.realpath(s["dir"]) for s in everyone() if alive(s)} | set(silent)
     elsewhere = sorted(d for d in places if not folder_of(d) and not unfit(d))
-    return {"host": socket.gethostname(), "time": now(), "projects": found, "elsewhere": elsewhere, "can": ["message"]}
+    return {"host": socket.gethostname(), "time": now(), "projects": found, "elsewhere": elsewhere, "can": ["message", "renew"], "release": RELEASE}
 
 
 def browse(request):
@@ -1744,12 +1746,60 @@ def answer(request):
     return {"result": "stored"}
 
 
+def clear_away(folder, names):
+    """What a renewal left there that was killed."""
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        old = os.path.join(folder, name)
+        try:
+            if re.fullmatch(names, name) and time.time() - os.lstat(old).st_mtime > 3600:
+                remove(old)
+        except OSError:
+            pass  # another one, at the same moment, is done with it
+
+
+def renew(request):
+    """Puts a newer helper in the place of this one: the one that was
+    published with [release], and only if it is the very file the app knows of.
+    So this can't be used to run anything else here. That one does the rest;
+    see renewal()."""
+    release, digest = request.get("release"), request.get("sha256")
+    if not all(isinstance(v, str) for v in (release, digest)) or not re.fullmatch(r"\d{1,4}(\.\d{1,4}){2}", release, re.A) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        return {"error": "not a valid release"}
+    if [int(n) for n in release.split(".")] < [int(n) for n in RELEASE.split(".")]:
+        return {"error": "the helper here is newer than the app"}
+    try:
+        got = subprocess.run(["curl", "-fsSL", "--proto", "=https", "--max-time", "20", "--max-filesize", str(FILE_LIMIT), SOURCE % release],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=25)
+    except FileNotFoundError:
+        return {"error": "there is no curl here to fetch it with"}
+    except subprocess.TimeoutExpired:
+        return {"error": "it could not be fetched in time"}
+    if got.returncode:
+        return {"error": "it could not be fetched: %s" % (short(got.stderr.decode("utf-8", "replace"), 200) or "curl failed")}
+    if hashlib.sha256(got.stdout).hexdigest() != digest:
+        return {"error": "what was fetched is not the helper that belongs to the app; nothing changed"}
+    clear_away(HOME, r"new-\w+-\d+\.py")
+    path = os.path.join(HOME, "new-%s-%d.py" % (digest[:12], os.getpid()))
+    try:
+        replace(path, got.stdout.decode("utf-8"))
+        r = subprocess.run([sys.executable, "-I", path, "renewal"], input=json.dumps({"seen": request.get("seen")}).encode(),
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+        try:
+            return dict(json.loads(r.stdout.decode("utf-8").strip().split("\n")[-1]))
+        except (ValueError, TypeError):
+            return {"error": "the new helper doesn't run here: %s" % short(r.stderr.decode("utf-8", "replace").strip().split("\n")[-1], 200)}
+    except subprocess.TimeoutExpired:
+        return {"error": "the new helper took too long"}
+    finally:
+        remove(path)
+
+
 def app():
     """One request from the app on stdin, one reply on stdout. The app's SSH
     key can be limited to this command."""
     try:
         request = heard()
-        reply = {"list": overview, "answer": answer, "browse": browse, "add": pick, "remove": pick, "prompts": prompts, "ask": ask, "cancel": cancel}[request["op"]](request)
+        reply = {"list": overview, "answer": answer, "browse": browse, "add": pick, "remove": pick, "prompts": prompts, "ask": ask, "cancel": cancel, "renew": renew}[request["op"]](request)
     except (Trouble, OSError) as e:
         reply = {"error": str(e)}
     except (ValueError, KeyError, TypeError) as e:
@@ -1871,16 +1921,19 @@ def with_hooks(settings, install, allow=False):
     Claude run the helper without asking each time."""
     settings = json.loads(json.dumps(settings))
     hooks = settings.get("hooks", {})
-    for event in list(hooks):
+    ours = [(event, dict({"matcher": matcher} if matcher else {}, hooks=[dict({"type": "command", "command": "%s hook %s" % (shlex.quote(SELF), name)}, **more)]))
+            for event, matcher, name, more in ENTRIES]
+    there = [(event, group) for event in hooks for group in hooks[event] if any(SELF in h.get("command", "") for h in group.get("hooks", []))]
+    # Already as it should be: then the author's own order stays.
+    as_it_is = install and sorted(json.dumps(o, sort_keys=True) for o in there) == sorted(json.dumps(o, sort_keys=True) for o in ours)
+    for event in list(hooks) if not as_it_is else []:
         for group in hooks[event]:
             group["hooks"] = [h for h in group.get("hooks", []) if SELF not in h.get("command", "")]
         hooks[event] = [g for g in hooks[event] if g["hooks"]]
         if not hooks[event]:
             del hooks[event]
-    if install:
-        for event, matcher, name, more in ENTRIES:
-            group = {"matcher": matcher} if matcher else {}
-            group["hooks"] = [dict({"type": "command", "command": "%s hook %s" % (shlex.quote(SELF), name)}, **more)]
+    if install and not as_it_is:
+        for event, group in ours:
             hooks.setdefault(event, []).append(group)
     if hooks:
         settings["hooks"] = hooks
@@ -1911,6 +1964,73 @@ def zellij_fits():
     return "The zellij here is too old to type into a session: answers will wait until you mention them there. 0.46 has what is needed."
 
 
+def laid_out(settings):
+    return json.dumps(settings, ensure_ascii=False, indent=2) + "\n"
+
+
+def prepared():
+    """This file, ready to be the helper that is used, beside its place."""
+    source = read(os.path.abspath(__file__))
+    python = next((p for p in ("/usr/bin/python3", sys.executable) if os.path.exists(p) and subprocess.run(
+        [p, "-c", "import sys; sys.exit(sys.version_info < (3, 6))"], stderr=subprocess.DEVNULL).returncode == 0), sys.executable)
+    folder, name = os.path.split(os.path.realpath(SELF))
+    clear_away(folder, re.escape(name) + r"\.\d+\.new")
+    path = os.path.join(folder, "%s.%d.new" % (name, os.getpid()))
+    replace(path, "#!%s -I\n" % python + source.split("\n", 1)[1])
+    os.chmod(path, 0o700)
+    return path
+
+
+def put_in_place(path):
+    """Makes what is [prepared] the helper that is used. Takes no more room on
+    the disk."""
+    os.replace(path, os.path.realpath(SELF))
+    if not os.path.islink(ANSWERS):
+        os.symlink(os.path.basename(SELF), ANSWERS)
+
+
+def save_settings(path, old, text):
+    if old is not None:
+        replace(os.path.join(HOME, "settings-before", "%s-%d.json" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid())), old)
+    replace(path, text)
+
+
+def renewal():
+    """Has this helper, just fetched by the one that is in use, take its
+    place. If that takes a change to Claude Code's settings, the author sees it
+    first: it is done once the app sends it back as [seen]. What a helper of
+    one release asks of another here has to stay as it is."""
+    import difflib
+    try:
+        seen = heard().get("seen")
+        noted = load(os.path.join(HOME, "installed.json"))
+        path = isinstance(noted, dict) and noted.get("settings") or os.path.join(os.path.expanduser("~/.claude"), "settings.json")
+        old = read(path)
+        try:
+            settings = json.loads(old) if old and old.strip() else {}
+            new = with_hooks(settings, True)
+        except (ValueError, AttributeError, TypeError):
+            raise Trouble("%s is not laid out as expected; nothing changed" % path)
+        # Few lines around it: there may be secrets in there.
+        change = "" if new == settings else clean("".join(difflib.unified_diff(laid_out(settings).splitlines(True), laid_out(new).splitlines(True), "now", "then", n=1)))
+        if change and seen != change:
+            reply = {"result": "asks", "path": path, "change": change}
+        else:
+            # In this order: cut off in between, the app offers it again.
+            ready = prepared()
+            try:
+                if change:
+                    save_settings(path, old, laid_out(new))
+                put_in_place(ready)
+            finally:
+                remove(ready)
+            take_over(SELF)
+            reply = {"result": "renewed", "release": RELEASE}
+    except (Trouble, OSError, ValueError) as e:
+        reply = {"error": str(e)}
+    say(json.dumps(clean(reply)))
+
+
 def install(yes, on=True, allow=False):
     import difflib
     path = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "settings.json")
@@ -1923,7 +2043,7 @@ def install(yes, on=True, allow=False):
         new = with_hooks(settings, on, allow)
     except (ValueError, AttributeError, TypeError):
         sys.exit("%s is not laid out as expected; nothing changed." % path)
-    text = json.dumps(new, ensure_ascii=False, indent=2) + "\n"
+    text = laid_out(new)
     source = read(os.path.abspath(__file__))
     if new == settings:
         say("%s needs no change." % path)
@@ -1936,19 +2056,13 @@ def install(yes, on=True, allow=False):
             say("Nothing changed yet. To do it, run this again with --yes.")
             return
     if on and yes:
-        python = next((p for p in ("/usr/bin/python3", sys.executable) if os.path.exists(p) and subprocess.run(
-            [p, "-c", "import sys; sys.exit(sys.version_info < (3, 6))"], stderr=subprocess.DEVNULL).returncode == 0), sys.executable)
-        replace(SELF, "#!%s -I\n" % python + source.split("\n", 1)[1])
-        os.chmod(SELF, 0o700)
-        if not os.path.islink(ANSWERS):
-            os.symlink(os.path.basename(SELF), ANSWERS)
+        put_in_place(prepared())
+        save(os.path.join(HOME, "installed.json"), {"settings": os.path.abspath(path)})  # for renewal()
         take_over(SELF)
         if new == settings:
             say("The helper is up to date now.")
     if new != settings:
-        if old is not None:
-            replace(os.path.join(HOME, "settings-before", "%s-%d.json" % (time.strftime("%Y%m%d-%H%M%S"), os.getpid())), old)
-        replace(path, text)
+        save_settings(path, old, text)
         say("Done." + (" Claude hears of it only in the folders you choose as projects, in the app or with the add command.\n" + zellij_fits() if on else " Your answers are still in %s." % HOME))
 
 
@@ -1986,6 +2100,8 @@ def main(args):
         return hook(args[0])
     if everything and name == "app" and not args:
         return app()
+    if everything and name == "renewal" and not args:
+        return renewal()
     if everything and name in ("install", "uninstall") and set(args) <= ({"--yes", "--allow"} if name == "install" else {"--yes"}):
         return install("--yes" in args, name == "install", "--allow" in args)
     if everything and (name in ("add", "remove") and len(args) == 1 or name == "projects" and not args):

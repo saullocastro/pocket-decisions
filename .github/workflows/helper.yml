@@ -13,3 +13,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python -m unittest discover -v helper
+  release:
+    # Machines are offered a helper only if its RELEASE is newer than theirs.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh tool/check_helper_release.sh

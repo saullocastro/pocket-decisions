@@ -7,7 +7,7 @@ authors:
   - name: "Claude (Anthropic)"
   - family-names: "Castro"
     given-names: "Saullo G. P."
-version: "0.3.0"
+version: "0.4.0"
 date-released: "2026-12-24"
 license: BSD-3-Clause
 repository-code: "https://github.com/saullocastro/pocket-decisions"

@@ -47,6 +47,7 @@ class MachinesScreen extends StatelessWidget {
                     onTap: () => open(BrowseScreen(machine: m)),
                   ),
                   MachineNotice(m),
+                  HelperNotice(m),
                 ],
               ],
             ),

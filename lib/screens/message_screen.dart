@@ -9,7 +9,6 @@ import '../widgets/empty_state.dart';
 import '../widgets/parts.dart';
 import '../widgets/prose.dart';
 import '../widgets/scope.dart';
-import 'machine_setup_screen.dart';
 import 'project_screen.dart';
 
 /// A message to a project's session, in the author's own words.
@@ -71,6 +70,9 @@ class _MessageScreenState extends State<MessageScreen> {
     if (mounted) Navigator.pop(context);
   }
 
+  /// Puts a phrase into the box, to be added to or sent.
+  void _start(String phrase) => _text.value = TextEditingValue(text: phrase, selection: TextSelection.collapsed(offset: phrase.length));
+
   @override
   Widget build(BuildContext context) {
     final decisions = DecisionsScope.of(context);
@@ -98,20 +100,7 @@ class _MessageScreenState extends State<MessageScreen> {
                 padding: const EdgeInsets.only(bottom: 16),
                 keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
                 children: [
-                  if (!can)
-                    Notice(
-                      icon: Icons.system_update_alt,
-                      text: 'The helper on ${e.machine.title} is too old for messages. Install it again, as in step 1 of the setup.',
-                      actions: [
-                        TextButton(
-                          onPressed: () => Navigator.push(
-                            context,
-                            MaterialPageRoute<void>(builder: (_) => MachineSetupScreen(machine: e.machine)),
-                          ),
-                          child: const Text('Set up'),
-                        ),
-                      ],
-                    ),
+                  if (!can) HelperNotice(e.machine, always: true),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                     child: Text([e.machine.title, stateOf(p), ?sinceOf(p)].join(' · '), style: quiet),
@@ -143,6 +132,11 @@ class _MessageScreenState extends State<MessageScreen> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      if (can)
+                        ListenableBuilder(
+                          listenable: _text,
+                          builder: (_, _) => _text.text.isEmpty ? _Phrases(p, onChosen: _start) : const SizedBox.shrink(),
+                        ),
                       Flexible(
                         child: TextField(
                           controller: _text,
@@ -183,6 +177,37 @@ class _MessageScreenState extends State<MessageScreen> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// What is often said at this point, to be put into the empty box.
+class _Phrases extends StatelessWidget {
+  const _Phrases(this.project, {required this.onChosen});
+
+  final Project project;
+  final ValueChanged<String> onChosen;
+
+  @override
+  Widget build(BuildContext context) {
+    final phrases = [
+      if (project.stopped && project.work != 'finished') ('Go on', 'Go on as you proposed.'),
+      if (project.stopped) ('What next?', 'What do you suggest to do next, and why? Put what I have to decide in the questions file.'),
+      ('How does it stand?', 'Tell me briefly how the work stands: what is done, what is not, and what you are unsure of.'),
+      if (project.stopped) ('Check it', 'Check what you did once more, run the tests, and tell me what you found.'),
+    ];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: SizedBox(
+        width: double.infinity,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            spacing: 8,
+            children: [for (final (label, text) in phrases) ActionChip(label: Text(label), tooltip: text, onPressed: () => onChosen(text))],
+          ),
         ),
       ),
     );
