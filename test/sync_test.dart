@@ -241,6 +241,26 @@ void main() {
     expect(entry().project.asks, isEmpty);
   });
 
+  test('a message arrives once, in the author\'s own words, and is read', () async {
+    expect(d.takesMessages(entry()), isTrue);
+    const words = 'Go on with the paper.\n\nFigures first: "wide" ones, 100 % — naïve 😀.';
+    await d.write(entry(), ' $words ');
+    await d.sync(machine.id);
+    expect(d.outbox, isEmpty);
+    expect(entry().project.asks.single, (id: entry().project.asks.single.id, kind: Pending.message, note: words, typed: false));
+    // The machine has it, but its reply got lost: it is sent again.
+    final again = Pending(id: entry().project.asks.single.id, machine: machine.id, project: entry().project.key, at: DateTime.now(), kind: Pending.message, note: words);
+    final link = d.open(machine);
+    addTearDown(link.close);
+    expect((await link.request(again.request))['result'], 'stored');
+    final r = await Process.run(python, ['helper/pocket_decisions.py', '--file', '${home.path}/bridge/QUESTION_TO_AUTHOR.md', 'answers'],
+        environment: {'HOME': home.path, 'PYTHONIOENCODING': 'utf-8'}, stdoutEncoding: utf8);
+    expect(r.stdout, contains('> ${words.replaceAll('\n\n', '\n>\n> ')}'));
+    await d.sync(machine.id);
+    expect(entry().project.asks, isEmpty);
+    expect(entry().project.message!.note, words);
+  });
+
   test('an answer to a project that was removed is shown as lost', () async {
     final e = entry(), question = q('Q12');
     await helper(['remove', '${home.path}/bridge']);

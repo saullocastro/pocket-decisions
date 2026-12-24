@@ -477,10 +477,73 @@ class Projects(Helper):
         self.assertIn("One decision per question".lower(), text.lower()); self.assertIn("Keep the meaning of every open question", text); self.assertIn("check", text)
         self.assertEqual(self.listed()["asks"], []); self.assertEqual(self.result(a), {"result": "stored"}); self.assertEqual(self.listed()["asks"], [])
 
+    MESSAGE = "I wrote to you in Pocket Decisions: read my message and act on it."
+
+    def write_to(self, id, note, **more): return self.result(dict({"op": "ask", "project": self.listed()["key"], "id": id, "kind": "message", "note": note, "at": "2026-12-24T09:00:00Z"}, **more))
+
+    def test_a_message(self):
+        self.assertIn("message", self.app(op="list")["can"]); self.assertNotIn("message", [p["kind"] for p in self.app(op="prompts")["prompts"]])
+        self.assertEqual([self.write_to("msg001", " Go on with the paper.\n\nFigures first. ")] * 2, [{"result": "stored"}] * 2)
+        for bad in (("msg002", " "), ("msg002", "x" * 6001), ("msg002", 5), ("../x", "x")): self.assertIn("error", self.write_to(*bad), bad)
+        self.assertIn("error", self.write_to("msg002", "with words", kind="update")); self.assertIn("error", self.write_to("msg002", "x", project="0" * 12))
+        p = self.listed(); self.assertEqual(([(a["kind"], a["note"]) for a in p["asks"]], p["message"]), ([("message", "Go on with the paper.\n\nFigures first.")], None))
+        # Typed into the session, it only says how to read it.
+        said = self.hook("prompt", prompt=self.MESSAGE)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("answers", said); self.assertNotIn("paper", said); self.assertEqual(len(self.listed()["asks"]), 1)
+        out = self.run_("answers")[1]; self.assertIn("> Go on with the paper.\n>\n> Figures first.", out); self.assertIn("as if they had typed it", out); self.assertNotIn("No answers", out)
+        p = self.listed(); self.assertEqual((p["asks"], p["message"]["note"], p["message"]["at"]), ([], "Go on with the paper.\n\nFigures first.", "2026-12-24T09:00:00Z"))
+        self.assertEqual(self.run_("answers")[1], "No answers to carry out.\n"); self.assertEqual(self.hook("prompt", prompt=self.MESSAGE)["decision"], "block")
+        # Sent again, as its reply got lost, it isn't there twice. A newer one takes its place.
+        self.write_to("msg001", "Go on with the paper.\n\nFigures first."); self.assertEqual(self.listed()["asks"], [])
+        self.write_to("msg003", "Stop."); self.app(op="cancel", project=p["key"], id="msg003"); self.assertEqual(self.listed()["message"]["id"], "msg001")
+        self.write_to("msg004", "Stop now."); self.run_("answers"); self.assertEqual(self.listed()["message"]["note"], "Stop now.")
+
+    def test_messages_and_answers_are_read_together(self):
+        for i in range(4): self.write_to("msg00%d" % i, "Message %d." % i)
+        self.app(**self.answer(note="only for 2025")); out = self.run_("answers")[1]
+        self.assertIn("> Message 2.", out); self.assertNotIn("Message 3", out); self.assertIn("1 more", out); self.assertNotIn("2025", out)
+        self.assertFalse(self.listed()["questions"][0]["answer"]["delivered"])
+        out = self.run_("answers")[1]; self.assertLess(out.index("> Message 3."), out.index("> only for 2025")); self.assertTrue(self.listed()["questions"][0]["answer"]["delivered"])
+
+    def test_a_message_when_the_file_is_broken_or_missing(self):
+        self.write(EXAMPLE + "\n```\n"); self.write_to("msg001", "Mend it, please."); code, out, err = self.run_("answers")
+        self.assertIn("> Mend it, please.", out); self.assertEqual(code, 1); self.assertIn("Mend ", err); self.assertEqual(self.listed()["asks"], [])
+        os.unlink(self.file); self.write_to("msg002", "Start."); self.assertIn("> Start.", self.run_("--file", self.file, "answers")[1])
+
+    def test_no_more_is_read_at_once_than_claude_is_shown(self):
+        self.write(EXAMPLE + "".join("\n## Q%d: T%d?\n\n- Needed: soon\n\nText.\n\nRecommendation: do it.\n" % (i, i) for i in range(20, 24)))
+        for i in range(3): self.write_to("msg00%d" % i, "m" * 5990)
+        for i in range(4): self.app(**self.answer(2 + i, id="answ0%d" % i, reply="custom", note="n" * 5000))
+        out = self.run_("answers")[1]; self.assertLess(len(out), 25000); self.assertIn("run this again", out); self.assertEqual((out.count("m" * 5990), "nnn" in out), (3, False))
+        self.assertFalse(any(q["answer"]["delivered"] for q in self.listed()["questions"][2:]))
+        for told in (3, 4): self.assertLess(len(self.run_("answers")[1]), 25000); self.assertEqual(sum(q["answer"]["delivered"] for q in self.listed()["questions"][2:]), told)
+
+    def test_messages_show_whatever_the_file_is(self):
+        self.write_to("msg001", "Go on."); os.rename(self.file, self.home + "/out.md"); os.symlink(self.home + "/out.md", self.file); p = self.listed()
+        self.assertEqual((p["status"], [a["note"] for a in p["asks"]]), ("problems", ["Go on."]))
+        self.app(op="cancel", project=p["key"], id="msg001"); self.assertEqual(self.listed()["asks"], [])
+
+    def test_a_prompt_that_an_older_helper_stored(self):
+        key = self.listed()["key"]; self.app(op="ask", project=key, id="old001", kind="update", at=""); path = self.home + "/.pocket-decisions/projects/%s/asks/old001.json" % key
+        old = json.loads(self.read(path)); del old["note"]; self.write(json.dumps(old), path); p = self.listed()
+        self.assertEqual((p["status"], [(a["kind"], a["note"]) for a in p["asks"]]), ("ok", [("update", None)]))
+
+    def test_how_the_work_stands(self):
+        self.assertEqual(self.listed()["work"], "going on")
+        for said, work in (("Finished", "finished"), ("paused", "paused"), ("nearly there", None), ("", None)):
+            self.write(EXAMPLE.replace("work: going on", "work: " + said)); self.assertEqual((self.listed()["work"], self.listed()["problems"]), (work, []))
+
     def test_taking_a_prompt_back(self):
         key = self.listed()["key"]; self.app(op="ask", project=key, id="ask001", kind="update", at="")
         self.assertEqual(self.app(op="cancel", project=key, id="ask001")["result"], "cancelled")
-        self.assertEqual(self.listed()["asks"], []); self.assertIn("error", self.app(op="cancel", project=key, id="ask001"))
+        self.assertEqual(self.listed()["asks"], []); self.assertEqual(self.app(op="cancel", project=key, id="ask001")["result"], "cancelled")  # the reply may have got lost
+        # One that is still on its way when it is taken back doesn't arrive after all.
+        self.assertEqual(self.app(op="cancel", project=key, id="ask002")["result"], "cancelled"); self.app(op="ask", project=key, id="ask002", kind="message", note="Go on.", at=""); self.assertEqual(self.listed()["asks"], [])
+        for i in ("msg001", "msg002"): self.write_to(i, "Say " + i)
+        self.run_("answers"); self.assertEqual([self.app(op="cancel", project=key, id=i)["result"] for i in ("msg001", "msg002")], ["received"] * 2); self.assertEqual(self.listed()["message"]["id"], "msg002")
+        self.app(**self.answer())
+        for bad in (dict(id="k7f3qa"), dict(id="../../x"), dict(id=5), dict(project="0" * 12)): self.assertIn("error", self.app(**dict(dict(op="cancel", project=key, id="ask003"), **bad)))
+        self.assertTrue(self.listed()["questions"][0]["answer"])
 
     def test_a_prompt_nobody_took_is_for_the_next_session(self):
         key = self.listed()["key"]; self.app(op="ask", project=key, id="ask001", kind="update", at="")
@@ -659,6 +722,89 @@ class Sessions(Helper):
         self.hook("prompt"); self.assertEqual(self.state("s1"), "working"); self.assertTrue(self.owns("s1"))
     def note(self, **said):
         os.makedirs(self.home + "/.claude/sessions", exist_ok=True); self.write(json.dumps(said), self.home + "/.claude/sessions/%d.json" % os.getpid())
+
+    def stands(self): p = self.listed()["session"]; return p["state"], p["since"], p["turn"]
+
+    def test_what_it_is_doing(self):
+        """What Claude Code notes of itself counts, not only when a turn starts and ends."""
+        self.alive("s1"); self.hook("prompt"); self.assertEqual(self.stands()[0], "working")
+        self.hook("stop"); state, since, turn = self.stands(); self.assertEqual((state, turn), ("idle", since))
+        at = dict(statusUpdatedAt=1798101613140)
+        for status, state in (("busy", "working"), ("shell", "background"), ("idle", "idle")):
+            self.note(status=status, **at); self.assertEqual(self.stands()[:2], (state, "2026-12-24T08:40:13Z"))
+        # The turn is still the same one, but a dialog is news.
+        last = self.home + "/.pocket-decisions/sessions/s1.last"; self.write(json.dumps(dict(json.loads(self.read(last)), at="2026-12-24T08:00:00Z")), last)
+        self.assertEqual(self.stands()[2], "2026-12-24T08:00:00Z"); self.assertIsNone(self.listed()["session"]["asks"])
+        self.note(status="waiting", waitingFor="dialog open", **at); self.assertEqual(self.stands(), ("asking",) + ("2026-12-24T08:40:13Z",) * 2)
+        self.assertEqual(self.listed()["session"]["asks"], "dialog open")
+        # Something new, or nothing: then it is as the hooks said.
+        for odd in (dict(status="dancing"), dict(status=5), {}, dict(status="idle", statusUpdatedAt="?")): self.note(**odd); self.assertEqual(self.stands()[0], "idle", odd)
+        self.hook("end"); self.note(status="busy"); self.assertEqual((self.listed()["session"]["running"], self.stands()[0], self.stands()[2]), (False, "ended", None))
+
+    def test_what_goes_on_after_the_turn(self):
+        self.alive("s1"); job = {"id": "b1", "type": "shell", "status": "running"}
+        self.hook("stop", background_tasks=[job]); self.assertEqual(self.stands()[0], "background")
+        self.note(status="idle"); self.assertEqual(self.stands()[0], "idle")  # Claude Code knows better
+        self.hook("stop", background_tasks=[], session_crons=[{"id": "c1"}]); self.assertEqual(self.stands()[0], "later")
+        self.note(status="busy"); self.assertEqual(self.stands()[0], "working")
+        self.hook("stop"); self.note(status="idle"); self.assertEqual(self.stands()[0], "idle")
+
+    def test_a_turn_that_ended_without_saying_so(self):
+        """Interrupted, or failed: no hook tells of that, but Claude Code notes that it is idle."""
+        self.alive("s1"); self.hook("stop", last_assistant_message="Done."); self.note(status="idle", statusUpdatedAt=1798101613140); before = self.stands()[2]
+        time.sleep(1.1); self.hook("prompt"); self.note(status="busy", statusUpdatedAt=1798101813140); self.assertEqual(self.listed()["session"]["last"]["text"], "Done.")
+        self.note(status="idle", statusUpdatedAt=1798109913140); state, since, turn = self.stands(); self.assertEqual((state, since), ("idle", "2026-12-24T10:58:33Z"))
+        self.assertNotEqual(turn, before); self.assertIsNone(self.listed()["session"]["last"])
+        self.note(status="idle", statusUpdatedAt=1798109999140); self.assertEqual(self.stands()[2], turn)  # still the same one
+
+    def test_two_turns_in_a_row_that_failed(self):
+        self.alive("s1"); marks = []
+        for i in range(2):
+            self.hook("prompt"); self.note(status="busy", statusUpdatedAt=1798101813140); self.stands(); self.note(status="idle", statusUpdatedAt=1798109913140 + i); marks.append(self.stands()[2]); time.sleep(1.1)
+        self.assertNotEqual(*marks)
+
+    def test_a_turn_ends_whatever_the_questions_file_is(self):
+        self.alive("s1"); os.rename(self.file, self.home + "/out.md"); os.symlink(self.home + "/out.md", self.file); marks = []
+        for i in range(2):
+            for name in ("prompt", "stop"): self.run_("hook", name, stdin=json.dumps({"session_id": "s1", "cwd": self.project, "last_assistant_message": "Done %d." % i}))
+            s = self.listed()["session"]; self.assertEqual((s["state"], s["last"]["text"]), ("idle", "Done %d." % i)); marks.append(s["turn"]); time.sleep(1.1)
+        self.assertNotEqual(*marks)
+
+    def test_a_turn_that_no_prompt_started(self):
+        """After an accepted plan with its context cleared."""
+        self.hook("start", source="clear"); self.alive("s1"); self.assertEqual(self.stands()[0], "opened")
+        self.hook("stop", last_assistant_message="Carried out."); self.assertEqual(self.stands()[0], "idle"); self.assertTrue(self.stands()[2])
+
+    def test_one_that_was_only_opened(self):
+        for source in ("startup", "clear"):
+            self.hook("end"); self.hook("start", session="s2", source=source); self.alive("s2"); self.assertEqual(self.stands()[::2], ("opened", None))
+            self.hook("prompt", session="s2"); self.assertEqual(self.stands()[0], "working"); self.hook("stop", session="s2"); self.assertEqual(self.stands()[0], "idle"); self.assertTrue(self.stands()[2])
+        self.hook("end", session="s2"); self.hook("start", session="s2", source="resume"); self.alive("s2"); self.assertEqual(self.stands()[0], "idle")
+
+    def test_odd_notes_and_hooks(self):
+        self.alive("s1"); self.hook("stop")
+        for odd in (dict(status=["x"]), dict(status="idle", statusUpdatedAt=1e300), dict(status="idle", statusUpdatedAt=1e20), dict(status="idle", statusUpdatedAt=float("nan")), dict(status="waiting", waitingFor={"a": 1})):
+            self.note(**odd); self.assertIn(self.stands()[0], ("idle", "asking"), odd); self.assertEqual(self.listed()["status"], "ok")
+        self.note(); self.hook("prompt"); self.hook("stop", background_tasks=3, session_crons={"a": 1}); self.assertEqual(self.stands()[0], "idle")
+
+    def test_nothing_is_kept_of_what_is_said_elsewhere(self):
+        self.app(op="remove", path=self.project); self.hook("stop", last_assistant_message="Between us.")
+        self.assertNotIn("Between", self.read(self.home + "/.pocket-decisions/sessions/s1.last"))
+
+    def test_one_that_is_gone_or_went_away_has_no_turn(self):
+        self.alive("s1"); self.hook("stop"); self.note(status="idle"); self.assertTrue(self.stands()[2])
+        self.change("s1", state="moved"); self.assertEqual(self.stands()[::2], ("moved", None))
+        self.change("s1", state="idle", pid_start="1"); self.assertIsNone(self.stands()[2])
+
+    def test_the_last_message(self):
+        self.alive("s1"); self.assertIsNone(self.listed()["session"]["last"]); self.hook("stop"); self.assertIsNone(self.listed()["session"]["last"])
+        self.hook("stop", last_assistant_message=" Done:\n\n- all 30 files \n"); last = self.listed()["session"]["last"]
+        self.assertEqual((last["text"], last["at"]), ("Done:\n\n- all 30 files", self.stands()[2]))
+        self.hook("stop", last_assistant_message="x" * 5000); text = self.listed()["session"]["last"]["text"]; self.assertEqual((len(text), text[-2:]), (4000, "x\u2026"))
+        self.hook("stop", last_assistant_message=None); self.assertIsNone(self.listed()["session"]["last"])
+        # Also when it ends its turn with a mistake in the file.
+        self.write(EXAMPLE.replace("Recommendation: C, because", "It is C, because")); self.assertEqual(self.hook("stop", last_assistant_message="Hm.")["decision"], "block")
+        self.assertEqual(self.listed()["session"]["last"]["text"], "Hm.")
 
     def test_another_terminal_went_to_the_agent_view(self):
         self.alive("s1"); self.note(); self.background("fork", source="fork"); self.assertNotEqual(self.state("s1"), "moved")
@@ -1064,6 +1210,35 @@ class Typing(Helper):
         self.assertEqual((self.stands(), self.got("prompt").count("I answered")), ((False, False), 1)); self.assertTrue(self.listed()["trouble"])
         self.put("fails", ""); self.until(lambda: self.stands()[0]); self.assertEqual(self.got("sent").count("I answered"), 1)
 
+    def older(self):
+        """What types into the session is of another helper, which took over from this one's."""
+        self.until(lambda: self.got(".pocket-decisions/sessions/s1.watcher")); self.put(".pocket-decisions/sessions/s1.watcher", "1 2026-12-22T09:00:00Z"); time.sleep(0.4)
+    def watcher(self): return self.got(".pocket-decisions/sessions/s1.watcher").split()
+
+    def test_a_newer_helper_takes_over_in_the_sessions_that_are_open(self):
+        MESSAGE = "I wrote to you in Pocket Decisions: read my message and act on it."
+        self.begin(); self.older(); key = self.listed()["key"]; self.until(lambda: len(self.watcher()) == 3); one = self.watcher()
+        self.app(op="ask", project=key, id="msg001", kind="message", note="Go on.", at=""); self.until(lambda: self.got("sent"))
+        self.assertEqual(self.got("sent").strip(), MESSAGE); self.listed(); time.sleep(0.3); self.assertEqual(self.watcher()[0], one[0])  # and no other one after it
+
+    def test_installing_it_is_enough(self):
+        self.begin(); self.older(); self.assertEqual(self.run_("install", "--yes")[0], 0); end = time.time() + 10
+        while len(self.watcher()) != 3 and time.time() < end: time.sleep(0.05)  # not until(): it asks for the overview
+        one = self.watcher(); self.assertEqual(len(one), 3)
+        self.app(**self.answer()); self.until(lambda: self.got("sent")); self.assertEqual(self.watcher()[0], one[0])
+
+    def test_one_that_was_killed_is_replaced(self):
+        self.begin(); self.until(lambda: self.watcher()); one = self.watcher(); os.kill(int(one[0]), signal.SIGKILL); time.sleep(0.3)
+        self.app(**self.answer()); self.listed(); self.until(lambda: self.got("sent")); self.assertNotEqual(self.watcher()[0], one[0])
+
+    def test_the_line_of_a_message_since_taken_back(self):
+        self.begin(); self.put("prompt", "I wrote to you in Pocket Decisions: read my message and act on it."); time.sleep(0.4); self.assertEqual(self.got("sent"), "")
+        self.app(op="ask", project=self.listed()["key"], id="msg002", kind="message", note="Go on.", at=""); self.until(lambda: self.got("sent")); self.assertEqual(self.got("sent").count("I wrote"), 1)
+
+    def test_a_message_is_typed_whatever_the_file_is(self):
+        self.begin(); key = self.listed()["key"]; os.rename(self.file, self.home + "/out.md"); os.symlink(self.home + "/out.md", self.file)
+        self.app(op="ask", project=key, id="msg001", kind="message", note="Go on.", at=""); self.until(lambda: self.got("sent")); self.assertIn("I wrote", self.got("sent"))
+
     def test_a_low_pane(self):
         self.begin(); self.put("low", "1"); self.app(**self.answer()); self.until(lambda: self.listed()["trouble"]); self.assertEqual(self.got("sent"), "")
         self.put("low", ""); self.until(lambda: self.got("sent")); self.assertEqual(self.got("sent").count("I answered"), 1)
@@ -1075,8 +1250,9 @@ class Typing(Helper):
         self.until(lambda: self.got("sent")); self.until(lambda: not self.listed()["trouble"])
 
     def test_our_own_line_left_at_the_prompt(self):
-        self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.app(**self.answer()); self.until(lambda: self.stands()[0])
-        self.put("prompt", self.got("sent").strip()); self.until(lambda: self.got("sent").count("\n") == 2)
+        # Long enough that it isn't typed again just as it is put there.
+        self.env["POCKET_DECISIONS_AGAIN"] = "3"; self.begin(); self.app(**self.answer()); self.until(lambda: self.got("sent"))
+        self.put("prompt", self.got("sent").strip()); self.until(lambda: self.got("sent").count("\n") == 2); self.assertEqual(len(set(self.got("sent").splitlines())), 1)
 
     def test_moved_to_the_agent_view(self):
         self.begin(); path = self.home + "/.pocket-decisions/sessions/s1.json"
@@ -1159,9 +1335,9 @@ for change in (lambda: h.save(h.HOME + "/a/b/c.json", 2), lambda: h.save(h.HOME 
 h.log("wait", Exception("e")); print(os.path.exists(h.HOME)); os.rename(h.HOME + "-away", h.HOME); h.save(h.HOME + "/a/d/e.json", 3); print(h.load(h.HOME + "/a/d/e.json"))"""
         self.assertEqual(subprocess.run([sys.executable, "-c", script, HELPER], env=self.env, stdout=subprocess.PIPE, check=True).stdout.decode().split(), ["refused"] * 3 + ["False", "3"])
 
-    def test_the_watcher_was_killed(self):
+    def test_the_watcher_hangs(self):
         self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); pid = int(self.read(self.home + "/.pocket-decisions/sessions/s1.watcher").split()[0])
-        os.kill(pid, signal.SIGKILL); self.app(**self.answer()); self.until(lambda: "nothing types" in (self.listed()["trouble"] or ""))
+        os.kill(pid, signal.SIGSTOP); self.app(**self.answer()); self.until(lambda: "nothing types" in (self.listed()["trouble"] or ""))
 
     def test_a_slow_start(self):
         self.script("claude", '#!/bin/sh\n"%s" "%s" hook wait < "$HOME/input" &\nsleep 1; "%s" "%s" hook start < "$HOME/input"; sleep 60\n' % ((sys.executable, HELPER) * 2))
@@ -1174,6 +1350,12 @@ h.log("wait", Exception("e")); print(os.path.exists(h.HOME)); os.rename(h.HOME +
         first, second = self.got("sent").splitlines()
         self.assertEqual(first, "Bring the questions file for Pocket Decisions up to date."); self.assertIn("I answered Q12", second)
         self.assertTrue(self.listed()["asks"][0]["typed"])
+
+    def test_a_message_is_typed_as_an_answer_is(self):
+        self.begin(); self.put("prompt", "busy"); ask = lambda id, note: self.app(op="ask", project=self.listed()["key"], id=id, kind="message", note=note, at="")
+        ask("msg001", "Go on."); ask("msg002", "And the figures."); time.sleep(0.5); self.assertEqual(self.got("sent"), ""); self.put("prompt", "")
+        self.until(lambda: all(a["typed"] for a in self.listed()["asks"])); time.sleep(0.4)
+        self.assertEqual(self.got("sent"), "I wrote to you in Pocket Decisions: read my message and act on it.\n")
 
     def test_a_background_session(self):
         self.script("pane", '#!/bin/sh\n"$HOME/claude" --bg-pty-host\n')

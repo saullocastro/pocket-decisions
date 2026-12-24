@@ -9,6 +9,7 @@ import '../widgets/empty_state.dart';
 import '../widgets/parts.dart';
 import '../widgets/prose.dart';
 import '../widgets/scope.dart';
+import 'message_screen.dart';
 import 'prompts_screen.dart';
 import 'question_screen.dart';
 
@@ -17,8 +18,12 @@ String stateOf(Project p) {
   final s = p.session;
   if (p.silent) return 'Claude runs here, not heard from yet';
   if (s == null || !s.running) return 'no session running';
-  return s.working ? 'Claude is working' : 'Claude is idle';
+  // An older helper doesn't know of jobs in the background.
+  return s.turn == null && s.doing == Doing.idle ? 'Claude is idle, or waits for a background job' : s.doing.label;
 }
+
+/// For how long it has been so, if that matters to the author.
+String? sinceOf(Project p) => p.silent || !p.stopped || p.session?.since == null ? null : ago(p.session!.since!);
 
 /// Where the project's Claude session runs.
 Future<void> showPlace(BuildContext context, Entry e) {
@@ -56,7 +61,7 @@ Future<void> showPlace(BuildContext context, Entry e) {
               title: Text('No Claude session was seen in this folder since the helper was installed.'),
             ),
           if (s?.since != null)
-            ListTile(leading: const Icon(Icons.schedule), title: Text('${s!.working ? 'Started' : 'Last active'} ${ago(s.since!)}')),
+            ListTile(leading: const Icon(Icons.schedule), title: Text('${s!.running && s.doing != Doing.idle ? 'Since' : 'Last active'} ${ago(s.since!)}')),
         ],
       ),
     ),
@@ -86,7 +91,7 @@ class ProjectScreen extends StatelessWidget {
     final p = e.project;
     final waiting = decisions.waiting(e);
     final answered = p.questions.where((q) => !decisions.needsAuthor(e, q)).toList();
-    final asked = decisions.pendingOf(e).where((a) => a.kind != null).toList();
+    final asked = decisions.pendingOf(e).where((a) => a.kind != null && !a.isMessage).toList();
     final theme = Theme.of(context);
     Widget heading(String text) => Padding(
           padding: const EdgeInsets.fromLTRB(16, 20, 16, 4),
@@ -111,10 +116,15 @@ class ProjectScreen extends StatelessWidget {
           ),
         ],
       ),
+      floatingActionButton: FloatingActionButton.extended(
+        icon: const Icon(Icons.edit_outlined),
+        label: const Text('Write to Claude'),
+        onPressed: () => _write(context, e),
+      ),
       body: RefreshIndicator(
         onRefresh: () => decisions.syncAfresh(const Duration(seconds: 5)),
         child: ListView(
-          padding: const EdgeInsets.only(bottom: 32),
+          padding: const EdgeInsets.only(bottom: 96), // the button
           physics: const AlwaysScrollableScrollPhysics(),
           children: [
             Padding(
@@ -126,7 +136,7 @@ class ProjectScreen extends StatelessWidget {
                   if (p.now != null) Text(p.now!),
                   const SizedBox(height: 4),
                   Text(
-                    [e.machine.title, stateOf(p), if (p.changed != null) 'file changed ${ago(p.changed!)}'].join(' · '),
+                    [e.machine.title, stateOf(p), ?sinceOf(p), if (p.changed != null) 'file changed ${ago(p.changed!)}'].join(' · '),
                     style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                   ),
                 ],
@@ -142,7 +152,10 @@ class ProjectScreen extends StatelessWidget {
             else if (p.trouble != null)
               Notice(text: 'On ${e.machine.title}: ${p.trouble}', icon: Icons.hourglass_empty),
             if (p.session == null && !p.silent) _elsewhere(context, e),
+            if (decisions.yourTurn(e) || decisions.isAside(e)) _stopped(context, e),
             _status(context, e, asked),
+            MessagesUnderWay(e),
+            if (p.session?.last case final said?) LastMessage(text: said, at: p.session!.lastAt, open: waiting.isEmpty),
             for (final s in decisions.strays(e))
               Notice(
                 text: decisions.closed(e, s.question!)
@@ -156,7 +169,7 @@ class ProjectScreen extends StatelessWidget {
             if (waiting.isNotEmpty) heading('Waiting for you'),
             for (final q in waiting) _QuestionTile(e, q),
             if (waiting.isEmpty && p.status == FileStatus.ok)
-              const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('Nothing waits for you here.'))),
+              const Padding(padding: EdgeInsets.all(24), child: Center(child: Text('No questions wait for you here.'))),
             if (answered.isNotEmpty) heading('Answered'),
             for (final q in answered) _QuestionTile(e, q),
             if (p.recent.isNotEmpty) heading('Settled recently'),
@@ -185,6 +198,40 @@ class ProjectScreen extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+
+  void _write(BuildContext context, Entry e) =>
+      Navigator.push(context, MaterialPageRoute<void>(builder: (_) => MessageScreen(machine: e.machine.id, project: e.project.key)));
+
+  /// Nothing goes on here until the author says so.
+  Widget _stopped(BuildContext context, Entry e) {
+    final decisions = DecisionsScope.read(context), p = e.project, s = p.session!;
+    final aside = decisions.isAside(e);
+    return Notice(
+      icon: aside ? Icons.bookmark_remove_outlined : Icons.pause_circle_outline,
+      text: aside
+          ? 'You left this for now. It comes back once Claude has done more.'
+          : s.doing == Doing.asking
+          ? 'Claude shows something in its session that only you can answer there${s.dialog == null ? '' : ' (${s.dialog})'}. '
+                'What you send from here waits until then.'
+          : switch (p.work) {
+              'finished' => 'Claude says the work is finished. Tell it what comes next, or leave it at that.',
+              'paused' => 'Claude has paused the work. Tell it how to go on, or leave it for now.',
+              _ => 'Claude has stopped. Tell it how to go on, or leave it for now.',
+            },
+      actions: [
+        TextButton(
+          onPressed: () async {
+            try {
+              await decisions.setAside(e, !aside);
+            } catch (error) {
+              if (context.mounted) snack(context, 'Could not save it: $error');
+            }
+          },
+          child: Text(aside ? 'Bring it back' : 'Leave it for now'),
+        ),
+      ],
     );
   }
 
@@ -219,8 +266,9 @@ class ProjectScreen extends StatelessWidget {
 
   Widget _status(BuildContext context, Entry e, List<Pending> asked) {
     final p = e.project;
-    if (asked.isNotEmpty || p.asks.isNotEmpty) {
-      final told = asked.isEmpty && p.asks.every((a) => a.typed);
+    final asks = p.asks.where((a) => a.kind != Pending.message).toList();
+    if (asked.isNotEmpty || asks.isNotEmpty) {
+      final told = asked.isEmpty && asks.every((a) => a.typed);
       final refused = asked.where((a) => a.reason != null).firstOrNull;
       return Notice(
         icon: Icons.outgoing_mail,
@@ -234,7 +282,7 @@ class ProjectScreen extends StatelessWidget {
         actions: [
           for (final a in asked.where((a) => a.state == PendingState.waiting))
             TextButton(onPressed: () => DecisionsScope.read(context).discard(a), child: const Text('Don\'t send')),
-          if (asked.isEmpty) TextButton(onPressed: () => _takeBack(context, e), child: const Text('Take it back')),
+          if (asked.isEmpty) TextButton(onPressed: () => takeBack(context, e, asks.map((a) => a.id)), child: const Text('Take it back')),
         ],
       );
     }
@@ -258,22 +306,6 @@ class ProjectScreen extends StatelessWidget {
           ),
       ],
     );
-  }
-
-  Future<void> _takeBack(BuildContext context, Entry e) async {
-    final decisions = DecisionsScope.read(context);
-    final link = decisions.open(e.machine);
-    try {
-      for (final a in e.project.asks) {
-        final reply = await link.request({'op': 'cancel', 'project': e.project.key, 'id': a.id});
-        if (reply['error'] != null) throw LinkError('Not taken back: ${reply['error']}');
-      }
-    } on LinkError catch (error) {
-      if (context.mounted) snack(context, error.message);
-    } finally {
-      link.close();
-      await decisions.sync(e.machine.id);
-    }
   }
 
   void _prompts(BuildContext context, Entry e, String? kind) => Navigator.push(

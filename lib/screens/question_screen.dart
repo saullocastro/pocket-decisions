@@ -128,7 +128,8 @@ class _QuestionScreenState extends State<QuestionScreen> {
     if (!mounted) return;
     final now = decisions.find(widget.machine, widget.project);
     final next = now == null ? null : decisions.waiting(now).where((o) => o.id != q.id && o.stuck == null).firstOrNull;
-    snack(context, 'Saved ${q.id}: ${reply.label}');
+    // Not long over the replies to the next question.
+    snack(context, 'Saved ${q.id}: ${reply.label}', brief: true);
     if (next == null) {
       Navigator.pop(context);
     } else {

@@ -38,10 +38,17 @@ Map<String, dynamic> archive() => question('Q12', 'Which sampling rate do we kee
       'recommendation': 'C, because it fits and the recent raw data stays available.',
     });
 
+/// A session that has stopped, as a helper tells of it that takes messages.
+Map<String, dynamic> stopped({String state = 'idle', String turn = 't1', String? said = 'All **30 files** are imported.\n\n- Next: `plots`', String since = '2026-12-22T09:00:00Z', String? dialog}) => {
+      'host': 'node12', 'dir': '/home/ada/bridge', 'zellij': 'studies', 'tab': 'Bridge', 'running': true, 'state': state, 'since': since, //
+      'turn': turn, 'asks': dialog, 'last': said == null ? null : {'text': said, 'at': since},
+    };
+
 /// Stands in for a machine: what it is asked, and what it says.
 class FakeMachine implements Link {
   List<Map<String, dynamic>> projects = [];
   List<String> elsewhere = [];
+  bool takesMessages = true;
   final List<Map<String, dynamic>> asked = [];
   LinkError? error;
 
@@ -57,8 +64,9 @@ class FakeMachine implements Link {
     if (error != null) throw error!;
     if (reply?.call(request) case final r?) return r;
     return switch (request['op']) {
-      'list' => {'version': 1, 'host': 'node12', 'projects': projects, 'elsewhere': elsewhere},
-      'answer' || 'ask' || 'cancel' => {'version': 1, 'result': 'stored'},
+      'list' => {'version': 1, 'host': 'node12', 'projects': projects, 'elsewhere': elsewhere, if (takesMessages) 'can': ['message']},
+      'answer' || 'ask' => {'version': 1, 'result': 'stored'},
+      'cancel' => {'version': 1, 'result': 'cancelled'},
       'add' || 'remove' => {'version': 1, 'result': 'chosen'},
       'prompts' => {
           'version': 1,

@@ -5,10 +5,11 @@ Answer the questions of Claude Code sessions running on your own machines, from 
 Free and open source, for Android and iPhone. No ads, accounts or tracking, and no server in between: the phone talks to your machines over SSH.
 
 - **Every question in one list**, the blocking ones first, with what each project is doing now.
+- **Where Claude has stopped**, first: what it said last, and a box to tell it how to go on.
 - **Three replies**: *Agree* with the recommendation, *Explain more*, or *My answer*. Each takes a note.
 - **Nothing gets lost**: an answer is saved on the phone first and sent when there is a connection. If Claude reworded or closed the question meanwhile, you are told and see the new wording.
 - **Where it runs**: machine, folder, zellij session and tab of each project's session.
-- **Notifications**, if you want them, on Android: of all new questions or only the blocking ones.
+- **Notifications**, if you want them, on Android: of all new questions or only the blocking ones, and when Claude stops.
 - **Locked** with your fingerprint, face or PIN. Light and dark.
 
 It has two parts: the app, and a helper on each machine, one Python file. [FORMAT.md](FORMAT.md) describes the questions file each session keeps, and the answers.
@@ -21,7 +22,15 @@ It has two parts: the app, and a helper on each machine, one Python file. [FORMA
 
 The phone has an SSH key of its own. On the machine it can only talk to the helper: no shell, no forwarding. To shut the phone out, delete the line that ends in `pocket-decisions` from `~/.ssh/authorized_keys`.
 
-## How an answer gets to Claude
+## What a session is doing
+
+The app shows whether Claude is working, waits for a command or an agent in the background, goes on later by itself, waits for you at a dialog in its session, or has stopped. The helper takes that from what Claude Code notes of itself in `~/.claude/sessions`, and from its hooks. Projects where nothing goes on without you come first, with Claude's last message, until you reply or leave them for now.
+
+A command that Claude left running in the background may be a server that never ends. The app can't tell, and shows such a project as going on, unless Claude's questions file says that the work is `finished` or `paused`.
+
+*Write to Claude* sends a message in your own words. Until Claude has read it you can take it back, and it returns to the box, once the machine has confirmed that. It isn't tied to a question, and works without a questions file too. A dialog in the session, such as a request for permission, can't be answered from here: that takes a terminal.
+
+## How an answer or a message gets to Claude
 
 The app stores it on the machine, over SSH. The helper then types one line into the session's zellij pane, asking Claude to read it: only while Claude is idle, at an empty prompt, never after something you are writing or into a dialog. If Claude is busy, the answer waits. Outside zellij, in tmux inside it, or in Claude Code's agent view (the left arrow key at an empty prompt), it waits until you mention it there. Tried with zellij 0.46.
 
@@ -35,7 +44,7 @@ A project is called what its questions file or its folder says, or what you rena
 
 ## Notifications
 
-Off until you choose *Blocking* or *All* in the settings. While the app is closed, Android starts it about every 15 minutes to ask your machines itself, so there is no server in between and nobody else is told. The notification says how many questions wait in which projects, also on a locked phone, but not what they ask. Android decides when exactly: less often while the phone sleeps or saves power, and on some phones not at all, unless you exempt the app from battery optimisation. On an iPhone this isn't possible in a way that could be relied on, so the app doesn't offer it there.
+Off until you choose *Blocking* or *All* in the settings, or *Also when Claude stops*. While the app is closed, Android starts it about every 15 minutes to ask your machines itself, so there is no server in between and nobody else is told. The notification says how many questions wait in which projects, also on a locked phone, and where Claude has stopped, but not what is asked or said there. Android decides when exactly: less often while the phone sleeps or saves power, and on some phones not at all, unless you exempt the app from battery optimisation. On an iPhone this isn't possible in a way that could be relied on, so the app doesn't offer it there.
 
 ## The helper by hand
 
@@ -48,7 +57,7 @@ python3 pocket_decisions.py install --allow --yes
 ~/.pocket-decisions/bin/pocket-decisions add ~/path/to/project
 ```
 
-`--allow` also lets Claude read your answers and close questions without asking you. Without it, Claude asks before reading your first answer. To renew the helper, fetch it and run `install` again; sessions may stay open. `uninstall` takes it all out again. What it knows is in `~/.pocket-decisions`.
+`--allow` also lets Claude read your answers and close questions without asking you. Without it, Claude asks before reading your first answer. To renew the helper, fetch it and run `install` again; sessions may stay open. Where machines share a home folder, sessions on the others get the new one after their next turn. `uninstall` takes it all out again. What it knows is in `~/.pocket-decisions`.
 
 ## Building
 

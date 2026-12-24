@@ -97,7 +97,30 @@ class Closed {
   final Reply reply;
 }
 
-/// Where a project's Claude session runs.
+/// What a session is doing.
+enum Doing {
+  working('Claude is working'),
+
+  /// Its turn is over, but a command or an agent goes on, and will wake it.
+  background('Claude waits for a background job'),
+
+  /// A dialog is open in the session, which only it can close.
+  asking('Claude waits for you in its session'),
+
+  /// It wakes up by itself at a set time.
+  later('Claude goes on later by itself'),
+  idle('Claude has stopped'),
+
+  /// Nobody gave it anything to do yet.
+  opened('Claude is open, with nothing to do yet');
+
+  const Doing(this.label);
+  final String label;
+
+  static Doing of(Object? v) => values.firstWhere((d) => d.name == v, orElse: () => idle);
+}
+
+/// Where a project's Claude session runs, and how it is getting on.
 class SessionPlace {
   SessionPlace(Map<String, dynamic> j)
       : host = _maybe(j['host']),
@@ -105,14 +128,29 @@ class SessionPlace {
         zellij = _maybe(j['zellij']),
         tab = _maybe(j['tab']),
         running = j['running'] == true,
-        state = _maybe(j['state']),
-        since = DateTime.tryParse(_text(j['since']));
+        doing = Doing.of(j['state']),
+        since = DateTime.tryParse(_text(j['since'])),
+        turn = _maybe(j['turn']),
+        dialog = _maybe(j['asks']),
+        last = _maybe(_map(j['last'])['text']),
+        lastAt = DateTime.tryParse(_text(_map(j['last'])['at']));
 
-  final String? host, dir, zellij, tab, state;
+  final String? host, dir, zellij, tab;
   final bool running;
+  final Doing doing;
   final DateTime? since;
 
-  bool get working => running && state == 'working';
+  /// Another one each time that Claude stops. An older helper gives none.
+  final String? turn;
+
+  /// What kind of dialog is open, in Claude Code's words.
+  final String? dialog;
+
+  /// The last thing Claude said, and when.
+  final String? last;
+  final DateTime? lastAt;
+
+  bool get working => running && doing == Doing.working;
 }
 
 /// Whether a project's questions file can be read.
@@ -128,6 +166,17 @@ enum FileStatus {
   static FileStatus of(Object? v) => FileStatus.values.firstWhere((s) => s.name == v, orElse: () => FileStatus.problems);
 }
 
+/// A message of the author's own that Claude has read.
+class ReadMessage {
+  ReadMessage(Map<String, dynamic> j)
+      : id = _text(j['id']),
+        note = _text(j['note']),
+        read = DateTime.tryParse(_text(j['read']));
+
+  final String id, note;
+  final DateTime? read;
+}
+
 class Project {
   Project(Map<String, dynamic> j)
       : key = _text(j['key']),
@@ -136,19 +185,24 @@ class Project {
         name = _text(j['name']),
         topic = _maybe(j['topic']),
         now = _maybe(j['now']),
+        work = _maybe(j['work']),
         changed = j['changed'] is num ? DateTime.fromMillisecondsSinceEpoch((j['changed'] as num).toInt() * 1000) : null,
         status = FileStatus.of(j['status']),
         prompt = _maybe(j['prompt']),
         trouble = _maybe(j['trouble']),
         silent = j['silent'] == true,
         problems = _texts(j['problems']),
-        asks = [for (final a in _maps(j['asks'])) (id: _text(a['id']), kind: _text(a['kind']), typed: a['typed'] == true)],
+        asks = [for (final a in _maps(j['asks'])) (id: _text(a['id']), kind: _text(a['kind']), note: _text(a['note']), typed: a['typed'] == true)],
+        message = _mapOrNull(j['message']) == null ? null : ReadMessage(_map(j['message'])),
         session = _mapOrNull(j['session']) == null ? null : SessionPlace(_map(j['session'])),
         questions = [for (final q in _maps(j['questions'])) Question(q)],
         recent = [for (final q in _maps(j['recent'])) Closed(q)];
 
   final String key, folder, file, name;
   final String? topic, now;
+
+  /// How Claude says the work stands: "going on", "paused" or "finished".
+  final String? work;
   final DateTime? changed;
   final FileStatus status;
 
@@ -163,22 +217,51 @@ class Project {
   final bool silent;
   final List<String> problems;
 
-  /// Prompts Claude hasn't received yet.
-  final List<({String id, String kind, bool typed})> asks;
+  /// Prompts and messages Claude hasn't received yet.
+  final List<({String id, String kind, String note, bool typed})> asks;
+
+  /// The author's last message that Claude has read.
+  final ReadMessage? message;
   final SessionPlace? session;
   final List<Question> questions;
   final List<Closed> recent;
+
+  /// Whether nothing goes on until the author does something. What Claude
+  /// left running may be a server that never ends, or a daily look: when it
+  /// says that the work is finished or paused, that counts.
+  bool get stopped {
+    final s = session;
+    if (s == null || !s.running || s.turn == null) return false;
+    return switch (s.doing) {
+      Doing.idle || Doing.asking => true,
+      Doing.background || Doing.later => work == 'finished' || work == 'paused',
+      Doing.working || Doing.opened => false,
+    };
+  }
 }
+
+/// How things stand where Claude has stopped, in a few words.
+String stoppedAs(Project p) => p.session?.doing == Doing.asking
+    ? 'Waits in its session'
+    : switch (p.work) {
+        'finished' => 'Finished',
+        'paused' => 'Paused',
+        _ => 'Has stopped',
+      };
 
 class Overview {
   Overview(this.json)
       : host = _text(json['host']),
         projects = [for (final p in _maps(json['projects'])) Project(p)],
-        elsewhere = _texts(json['elsewhere']);
+        elsewhere = _texts(json['elsewhere']),
+        takesMessages = _texts(json['can']).contains('message');
 
   final Map<String, dynamic> json;
   final String host;
   final List<Project> projects;
+
+  /// Whether its helper is new enough for messages.
+  final bool takesMessages;
 
   /// Folders where Claude runs, but that are in none of the projects.
   final List<String> elsewhere;

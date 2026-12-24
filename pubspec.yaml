@@ -1,7 +1,7 @@
 name: pocket_decisions
 description: Answer your Claude Code sessions' questions from your phone.
 publish_to: none
-version: 0.2.0+5
+version: 0.3.0+6
 
 environment:
   sdk: '>=3.13.0 <4.0.0'

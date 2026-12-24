@@ -12,6 +12,7 @@ format: 1
 project: Bridge monitoring
 topic: data pipeline
 now: Importing the 2025 sensor data, 12 of 30 files done
+work: going on
 ---
 
 ## Q12: Which sampling rate do we keep for the archive?
@@ -39,7 +40,7 @@ Recommendation: "Bridge vibration records 2020 to 2025", as it says what is in i
 
 ## Rules
 
-**At the top:** `format`, `project` and `now` (one line on what the session is doing). `topic` only when a project has several files.
+**At the top:** `format`, `project` and `now` (one line on what the session is doing). `work` is optional: `going on`, `paused` or `finished`; the app shows it once Claude has stopped. `topic` only when a project has several files.
 
 **Each question**
 
@@ -76,6 +77,8 @@ The app never edits the questions file. Each answer is a new file in `~/.pocket-
 | `custom` | The author's own answer, in `note`. |
 
 `note` is optional with `agree` ("only for 2025") and `explain`, and required with `custom`. Tapping an option in the app starts a custom answer with that option written in the note. A newer answer to the same question replaces an older one.
+
+A message that belongs to no question is kept there too, and read with the same command, before the answers.
 
 ## Closing a question
 

@@ -56,8 +56,8 @@ jobs:
               echo "::error::Could not look up release $tag: $out"
               exit 1
             fi
-            for f in pocket-decisions.apk pocket-decisions-unsigned.ipa SHA256SUMS.txt; do
-              grep -qx "$f" <<<"$assets" || release=true
+            for f in "pocket-decisions-$version.apk" "pocket-decisions-$version-unsigned.ipa" SHA256SUMS.txt; do
+              grep -qxF "$f" <<<"$assets" || release=true
             done
             # Files attached to a tag must be built from the tagged commit.
             # Commit of the tag: the peeled ^{} entry for an annotated tag.
@@ -112,6 +112,7 @@ jobs:
           POCKET_DECISIONS_KEY_ALIAS: ${{ needs.version.outputs.release == 'true' && secrets.ANDROID_KEY_ALIAS || '' }}
           POCKET_DECISIONS_KEY_PASSWORD: ${{ needs.version.outputs.release == 'true' && secrets.ANDROID_KEY_PASSWORD || '' }}
           RELEASE: ${{ needs.version.outputs.release }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           export POCKET_DECISIONS_KEYSTORE="$RUNNER_TEMP/release.jks"
           if [ "$RELEASE" = true ] && [ -n "$KEYSTORE_BASE64" ]; then
@@ -130,9 +131,9 @@ jobs:
           fi
           flutter build apk --release
           rm -f "$POCKET_DECISIONS_KEYSTORE"
-          cp build/app/outputs/flutter-apk/app-release.apk pocket-decisions.apk
+          cp build/app/outputs/flutter-apk/app-release.apk "pocket-decisions-$VERSION.apk"
           apksigner=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
-          "$apksigner" verify --print-certs pocket-decisions.apk | tee apksigner.txt
+          "$apksigner" verify --print-certs "pocket-decisions-$VERSION.apk" | tee apksigner.txt
           cert=$(grep -m1 -i 'certificate SHA-256 digest' apksigner.txt | sed 's/.*: *//' | tr -d '[:space:]:' | tr 'A-F' 'a-f' || true)
           rm -f apksigner.txt
           echo "APK certificate SHA-256: $cert"
@@ -146,7 +147,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: pocket-decisions-android
-          path: pocket-decisions.apk
+          path: pocket-decisions-${{ needs.version.outputs.version }}.apk
 
   ios:
     needs: version
@@ -165,14 +166,16 @@ jobs:
       - name: Build (unsigned)
         run: flutter build ios --release --no-codesign
       - name: Package unsigned IPA
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           mkdir -p Payload
           cp -R build/ios/iphoneos/Runner.app Payload/
-          zip -qr pocket-decisions-unsigned.ipa Payload
+          zip -qr "pocket-decisions-$VERSION-unsigned.ipa" Payload
       - uses: actions/upload-artifact@v4
         with:
           name: pocket-decisions-ios-unsigned
-          path: pocket-decisions-unsigned.ipa
+          path: pocket-decisions-${{ needs.version.outputs.version }}-unsigned.ipa
 
   release:
     needs: [version, android, ios]
@@ -193,9 +196,9 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
-          test -s pocket-decisions.apk
-          test -s pocket-decisions-unsigned.ipa
-          sha256sum pocket-decisions.apk pocket-decisions-unsigned.ipa > SHA256SUMS.txt
+          test -s "pocket-decisions-$VERSION.apk"
+          test -s "pocket-decisions-$VERSION-unsigned.ipa"
+          sha256sum "pocket-decisions-$VERSION.apk" "pocket-decisions-$VERSION-unsigned.ipa" > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: Notes
         run: python3 tool/release_notes.py "$VERSION" > notes.md
@@ -218,7 +221,7 @@ jobs:
           fi
       - name: Publish release
         run: |
-          files=(dist/pocket-decisions.apk dist/pocket-decisions-unsigned.ipa dist/SHA256SUMS.txt)
+          files=("dist/pocket-decisions-$VERSION.apk" "dist/pocket-decisions-$VERSION-unsigned.ipa" dist/SHA256SUMS.txt)
           if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "Pocket Decisions $VERSION" --notes-file notes.md
             gh release upload "$TAG" "${files[@]}" --clobber

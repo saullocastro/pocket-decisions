@@ -131,6 +131,20 @@ void main() {
     await end(t, d);
   });
 
+  testWidgets('what is said about an answer goes soon', (t) async {
+    final d = await start(t, fake);
+    await openQuestion(t, title);
+    await tap(t, find.text('Agree'));
+    await t.tap(find.text('Send'));
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('Saved Q12'), findsOneWidget);
+    await t.pump(const Duration(seconds: 2));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.textContaining('Saved Q12'), findsNothing);
+    await end(t, d);
+  });
+
   testWidgets('a draft is there after a restart', (t) async {
     var d = await start(t, fake);
     await openQuestion(t, title);
@@ -258,6 +272,20 @@ void main() {
     await t.pumpAndSettle();
     expect(sent('answer'), hasLength(1));
     await end(t, d);
+  });
+
+  testWidgets('erases each thing that can\'t be read, and only that', (t) async {
+    final all = ['machines_v1', 'outbox_v1', 'drafts_v1', 'names_v1', 'known_hosts_v1', 'key_v1', 'aside_v1', 'taken_back_v1', 'notify', 'notify_stops', 'told_v1'];
+    for (final bad in all) {
+      final erased = <String>[];
+      _Odd.use()
+        ..onRead = (key, options) async {
+          if (key == bad && !erased.contains(key)) throw PlatformException(code: 'bad');
+        }
+        ..onDelete = (key) async => erased.add(key);
+      await Store.eraseUnreadable();
+      expect(erased, [bad]);
+    }
   });
 
   testWidgets('erases a key that can\'t be read, or everything if need be', (t) async {
@@ -697,6 +725,36 @@ void main() {
       await end(t, d);
     });
 
+    testWidgets('are looked for again after each start, also if only stops are wanted', (t) async {
+      for (final (saved, wanted) in [(<String, String>{}, <bool>[]), ({'notify_stops': 'on'}, [true]), ({'notify': 'all'}, [true])]) {
+        scheduled.clear();
+        final d = await start(t, fake, saved: saved);
+        expect(scheduled, wanted, reason: '$saved');
+        await end(t, d);
+        Turns.appEnds();
+      }
+    });
+
+    testWidgets('and sessions that stop, are told of if the author wants it', (t) async {
+      fake.projects.single['session'] = stopped();
+      final d = await start(t, fake);
+      await tap(t, find.byTooltip('Settings'));
+      phone.allows = false;
+      await tap(t, find.text('Also when Claude stops'));
+      expect(find.textContaining('First allow notifications'), findsOneWidget);
+      expect(await Store.notifyStops(), isFalse);
+      phone.allows = true;
+      await tap(t, find.text('Also when Claude stops'));
+      expect((scheduled.last, await Store.notifyStops(), await Store.notifyAbout()), (true, true, NotifyAbout.nothing));
+      expect((await Store.told()).seen, contains('m1/bridge/turn/t1'));
+      await tap(t, find.text('Blocking'));
+      await tap(t, find.text('Off'));
+      expect((scheduled.last, phone.cleared), (true, 0)); // still for the other
+      await tap(t, find.text('Also when Claude stops'));
+      expect((scheduled.last, await Store.notifyStops(), phone.cleared), (false, false, 1));
+      await end(t, d);
+    });
+
     testWidgets('say when the phone does not let them be shown', (t) async {
       final d = await start(t, fake, saved: {'notify': 'all'});
       final kept = find.textContaining('let this app show');
@@ -844,6 +902,563 @@ void main() {
     await tap(t, find.byType(Checkbox).first);
     expect(sent('remove').single, containsPair('path', '/home/ada/bridge'));
     await end(t, d);
+  });
+
+  group('where Claude has stopped', () {
+    List<String> order(WidgetTester t) {
+      final names = ['Alpha', 'Beta', 'Gamma'];
+      return names..sort((a, b) => t.getTopLeft(find.text(a)).dy.compareTo(t.getTopLeft(find.text(b)).dy));
+    }
+
+    testWidgets('is shown first, until the author leaves it', (t) async {
+      fake.projects = [
+        project('a', 'Alpha', questions: [question('Q1', 'Which?', needed: 'blocking')], more: {'session': stopped(state: 'working')}),
+        project('b', 'Beta', more: {'session': stopped(state: 'background')}),
+        project('c', 'Gamma', more: {'session': stopped(), 'work': 'finished', 'now': 'Importing'}),
+      ];
+      final d = await start(t, fake);
+      expect(order(t), ['Gamma', 'Alpha', 'Beta']);
+      expect(find.text('Nothing waits'), findsOneWidget); // in Beta only
+      expect(find.text('1 question waits for you, 1 blocking. Claude has stopped in 1 project.'), findsOneWidget);
+      expect(find.text('Finished'), findsOneWidget);
+      expect(find.textContaining('All 30 files are imported. - Next: plots'), findsOneWidget);
+      expect(find.text('Importing'), findsNothing);
+      expect(find.textContaining('Claude is working'), findsOneWidget);
+      expect(find.textContaining('waits for a background job'), findsOneWidget);
+      expect(find.textContaining('Claude has stopped · '), findsOneWidget);
+      await tap(t, find.text('Gamma'));
+      expect(find.textContaining('says the work is finished'), findsOneWidget);
+      expect(find.textContaining('plots', findRichText: true), findsOneWidget);
+      await tap(t, find.text('Leave it for now'));
+      expect(find.textContaining('You left this for now'), findsOneWidget);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
+      expect(order(t), ['Alpha', 'Beta', 'Gamma']);
+      expect(find.text('Finished'), findsNothing);
+      expect(find.text('Importing'), findsOneWidget);
+      expect(await Store.aside(), {'m1/c': 't1'});
+      // Also after a restart, but not once Claude has done more.
+      final again = Decisions(link: (_) => fake);
+      await again.load();
+      expect(again.projects.map(again.yourTurn), everyElement(isFalse));
+      again.dispose();
+      fake.projects.last['session'] = stopped(turn: 't2');
+      await d.syncAll();
+      await t.pumpAndSettle();
+      expect(order(t), ['Gamma', 'Alpha', 'Beta']);
+      await tap(t, find.text('Gamma'));
+      await tap(t, find.text('Leave it for now'));
+      await tap(t, find.text('Bring it back'));
+      expect(d.yourTurn(d.find('m1', 'c')!), isTrue);
+      await d.setAside(d.find('m1', 'c')!, true);
+      expect(await Store.aside(), {'m1/c': 't2'});
+      await d.removeMachine(d.machines.single);
+      expect(await Store.aside(), isEmpty);
+      await end(t, d);
+    });
+
+    testWidgets('leaving it is taken back if it can not be saved', (t) async {
+      fake.projects = [project('c', 'Gamma', more: {'session': stopped()})];
+      final d = await start(t, fake);
+      await tap(t, find.text('Gamma'));
+      final odd = _Odd.use()..onWrite = _Odd.full;
+      await tap(t, find.text('Leave it for now'));
+      expect(find.textContaining('Could not save it'), findsOneWidget);
+      expect(d.isAside(d.projects.single), isFalse);
+      odd.onWrite = null;
+      await end(t, d);
+    });
+
+    testWidgets('is not for the author while something is on its way there', (t) async {
+      final answered = question('Q1', 'Which?', more: {'answer': {'id': 'a1', 'reply': 'agree', 'note': '', 'stands': 'current', 'typed': false, 'delivered': false}});
+      final d = await start(t, fake);
+      Future<bool> yours(Map<String, dynamic> more) async {
+        fake.projects = [project('c', 'Gamma', questions: [if (more['q'] case final Map<String, dynamic> q) q], more: {'session': stopped(), ...more}..remove('q'))];
+        await d.syncAll();
+        return d.yourTurn(d.projects.single);
+      }
+
+      expect(await yours({}), isTrue);
+      expect(await yours({'q': answered}), isFalse);
+      expect(await yours({'q': {...answered, 'answer': {...answered['answer'] as Map, 'delivered': true}}}), isTrue);
+      expect(await yours({'asks': [{'id': 'x1', 'kind': 'message', 'note': 'Go on', 'at': '', 'typed': false}]}), isFalse);
+      for (final (s, own) in [('asking', true), ('later', false), ('working', false), ('moved', true)]) {
+        expect(await yours({'session': stopped(state: s)}), own, reason: s);
+      }
+      expect(await yours({'session': {...stopped(), 'running': false}}), isFalse);
+      // What Claude left running may never end: what it says of the work counts.
+      for (final (s, work, own) in [('background', 'finished', true), ('later', 'paused', true), ('background', 'going on', false), ('working', 'finished', false)]) {
+        expect(await yours({'session': stopped(state: s), 'work': work}), own, reason: '$s, $work');
+      }
+      expect(await yours({'session': {...stopped(state: 'opened'), 'turn': null}}), isFalse);
+      // An older helper can't tell a session that waits for a job from one that has stopped.
+      expect(await yours({'session': {...stopped(), 'turn': null}}), isFalse);
+      expect(await yours({}), isTrue);
+      fake.error = LinkError('No connection.');
+      await d.write(d.projects.single, 'Go on');
+      expect(d.yourTurn(d.projects.single), isFalse);
+      await t.pumpAndSettle();
+      await end(t, d);
+    });
+
+    testWidgets('is not where it was only opened', (t) async {
+      fake.projects = [project('c', 'Gamma', more: {'session': {...stopped(state: 'opened', said: null), 'turn': null}})];
+      final d = await start(t, fake);
+      expect(find.textContaining('Claude is open, with nothing to do yet'), findsOneWidget);
+      expect(find.textContaining('has stopped'), findsNothing);
+      await end(t, d);
+    });
+
+    testWidgets('its last message is folded while questions wait', (t) async {
+      final said = find.textContaining('30 files', findRichText: true);
+      fake.projects = [project('c', 'Gamma', questions: [question('Q1', 'Which?')], more: {'session': stopped()})];
+      final d = await start(t, fake);
+      await tap(t, find.text('Gamma'));
+      expect(said, findsNothing);
+      await tap(t, find.text('Claude\'s last message'));
+      expect(said, findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('at a dialog, it is answered in the session', (t) async {
+      fake.projects = [project('c', 'Gamma', more: {'session': stopped(state: 'asking', dialog: 'dialog open')})];
+      final d = await start(t, fake);
+      expect(find.text('Waits in its session'), findsOneWidget);
+      expect(find.text('Claude has stopped in 1 project.'), findsOneWidget);
+      await tap(t, find.text('Gamma'));
+      expect(find.textContaining('only you can answer there (dialog open)'), findsOneWidget);
+      await end(t, d);
+    });
+  });
+
+  group('a message', () {
+    setUp(() => fake.projects = [project('bridge', 'Bridge monitoring', more: {'session': stopped()})]);
+
+    testWidgets('is written, sent, and shown until Claude has read it', (t) async {
+      final d = await start(t, fake);
+      await tap(t, find.text('Bridge monitoring'));
+      await tap(t, find.text('Write to Claude'));
+      expect(send(t).onPressed, isNull);
+      expect(find.textContaining('30 files', findRichText: true), findsOneWidget);
+      await t.enterText(find.byType(TextField), '  \n');
+      await t.pump();
+      expect(send(t).onPressed, isNull);
+      await t.enterText(find.byType(TextField), 'Go on with the paper.\n\nFigures first. ');
+      await t.pump();
+      await tap(t, find.text('Send'));
+      expect(sent('ask').single, allOf(containsPair('kind', 'message'), containsPair('note', 'Go on with the paper.\n\nFigures first.')));
+      expect(find.text('Write to Claude'), findsOneWidget); // back at the project
+      fake.projects.single['asks'] = [{'id': d.outbox.isEmpty ? 'x' : d.outbox.single.id, 'kind': 'message', 'note': 'Go on with the paper.', 'at': '', 'typed': false}];
+      await d.syncAll();
+      await t.pumpAndSettle();
+      expect(find.textContaining('Go on with the paper.\n\nOn Lab server'), findsOneWidget);
+      expect(find.textContaining('Your prompt'), findsNothing);
+      fake.projects.single
+        ..['asks'] = <Object>[]
+        ..['message'] = {'id': 'x', 'note': 'Go on with the paper.', 'at': '', 'read': '2026-12-22T10:00:00Z'};
+      await d.syncAll();
+      await t.pumpAndSettle();
+      expect(find.textContaining('Go on with the paper.'), findsNothing);
+      await tap(t, find.text('Write to Claude'));
+      expect(note(t), isEmpty);
+      expect(find.text('Go on with the paper.'), findsOneWidget);
+      expect(find.textContaining('Your last message, read '), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('that the machine shows already is shown once', (t) async {
+      final d = await start(t, fake);
+      // The machine has it, but its reply got lost.
+      fake.reply = (r) {
+        if (r['op'] == 'ask') {
+          fake.projects.single['asks'] = [{'id': r['id'], 'kind': 'message', 'note': r['note'], 'at': '', 'typed': false}];
+          fake.reply = (r) => r['op'] == 'ask' ? throw LinkError('lost') : null;
+          throw LinkError('lost');
+        }
+        return null;
+      };
+      await d.write(d.projects.single, 'Go on with the paper.');
+      await t.pumpAndSettle();
+      expect(d.outbox, hasLength(1));
+      d.state('m1').overview = Overview({'version': 1, 'host': 'node12', 'projects': fake.projects, 'can': ['message']});
+      await tap(t, find.text('Bridge monitoring'));
+      expect(find.textContaining('Go on with the paper.'), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('that has arrived shows also before the next overview', (t) async {
+      final d = await start(t, fake);
+      fake.reply = (r) => r['op'] == 'list' ? throw LinkError('lost') : null;
+      await d.write(d.projects.single, 'Go on with the paper.');
+      await t.pumpAndSettle();
+      expect(d.outbox.single.state, PendingState.sent);
+      await tap(t, find.text('Bridge monitoring'));
+      expect(find.textContaining('Go on with the paper.\n\nOn Lab server.'), findsOneWidget);
+      expect(find.text('Don\'t send'), findsNothing);
+      expect(d.yourTurn(d.projects.single), isFalse);
+      await end(t, d);
+    });
+
+    testWidgets('does not take the place of another, and is no prompt', (t) async {
+      final d = await start(t, fake);
+      fake.error = LinkError('No connection.');
+      final e = d.projects.single;
+      await d.write(e, 'One.');
+      await d.write(e, 'Two.');
+      await d.ask(e, 'update');
+      await t.pumpAndSettle();
+      expect(d.outbox.map((p) => p.note), ['One.', 'Two.', '']);
+      await tap(t, find.text('Bridge monitoring'));
+      expect(find.textContaining('One.\n\nSaved on the phone'), findsOneWidget);
+      expect(find.textContaining('Your prompt is saved'), findsOneWidget);
+      expect(d.strays(e), isEmpty);
+      // After a restart they are still there, in full.
+      final again = Decisions(link: (_) => fake);
+      await again.load();
+      expect(again.outbox.map((p) => p.request), d.outbox.map((p) => p.request));
+      again.dispose();
+      fake.error = null;
+      await d.syncAll();
+      expect(sent('ask').where((r) => r['kind'] == 'message').map((r) => r['note']).toSet(), {'One.', 'Two.'});
+      expect(sent('ask').last.containsKey('note'), isFalse);
+      await t.pumpAndSettle();
+      await end(t, d);
+    });
+
+    group('that is taken back', () {
+      void there(bool on) => fake.projects.single['asks'] = [if (on) {'id': 'abcdef', 'kind': 'message', 'note': 'Go on.', 'at': '', 'typed': false}];
+
+      testWidgets('is in the box again, on either page', (t) async {
+        there(true);
+        final d = await start(t, fake);
+        fake.reply = (r) {
+          if (r['op'] == 'cancel') there(false);
+          return null;
+        };
+        await tap(t, find.text('Bridge monitoring'));
+        await tap(t, find.text('Take it back'));
+        expect(sent('cancel').last, containsPair('id', 'abcdef'));
+        await tap(t, find.text('Write to Claude'));
+        expect(note(t), 'Go on.');
+        await t.enterText(find.byType(TextField), 'Now.');
+        there(true);
+        await d.syncAll();
+        await t.pumpAndSettle();
+        await tap(t, find.text('Take it back'));
+        expect(note(t), 'Go on.\n\nNow.');
+        await t.enterText(find.byType(TextField), '${note(t)} Please.');
+        expect(d.draft(d.projects.single, Pending.message)!.note, 'Go on.\n\nNow. Please.');
+        await d.syncAll();
+        await t.pumpAndSettle();
+        expect(note(t), 'Go on.\n\nNow. Please.');
+        await end(t, d);
+      });
+
+      testWidgets('is not, if Claude had read it', (t) async {
+        there(true);
+        final d = await start(t, fake);
+        await tap(t, find.text('Bridge monitoring'));
+        fake.reply = (r) {
+          if (r['op'] == 'cancel') {
+            there(false);
+            fake.projects.single['message'] = {'id': 'abcdef', 'note': 'Go on.', 'at': '', 'read': '2026-12-22T10:00:00Z'};
+            return {'version': 1, 'error': 'it is not waiting any more'};
+          }
+          return null;
+        };
+        await tap(t, find.text('Take it back'));
+        expect(find.text('Claude had already read it.'), findsOneWidget);
+        expect(d.draft(d.projects.single, Pending.message), isNull);
+        await end(t, d);
+      });
+
+      testWidgets('is not, if Claude had read it with a newer one', (t) async {
+        there(true);
+        final d = await start(t, fake);
+        await tap(t, find.text('Bridge monitoring'));
+        fake.reply = (r) {
+          if (r['op'] != 'cancel') return null;
+          there(false);
+          fake.projects.single['message'] = {'id': 'newer1', 'note': 'And stop.', 'at': '', 'read': '2026-12-22T10:00:00Z'};
+          return {'version': 1, 'result': 'received'};
+        };
+        await tap(t, find.text('Take it back'));
+        expect(find.text('Claude had already read it.'), findsOneWidget);
+        expect(d.draft(d.projects.single, Pending.message), isNull);
+        expect(await Store.takenBack(), isEmpty);
+        await end(t, d);
+      });
+
+      testWidgets('is not cut, however long it is with what is there', (t) async {
+        final d = await start(t, fake);
+        await tap(t, find.text('Bridge monitoring'));
+        await tap(t, find.text('Write to Claude'));
+        d.setDraft(d.projects.single, Pending.message, null, 'x' * 8000);
+        await d.syncAll();
+        await t.pumpAndSettle();
+        await t.enterText(find.byType(TextField), 'x' * 8001);
+        expect(d.draft(d.projects.single, Pending.message)!.note, hasLength(8001));
+        await end(t, d);
+      });
+
+      testWidgets('is not lost, nor doubled, when the app is closed in between', (t) async {
+        // As it is saved: before its words are in the box, and just after.
+        for (final box in [null, 'Go on.', 'Go on.\n\nNow.', 'Now.']) {
+          final p = Pending(id: 'abcdef', machine: 'm1', project: 'bridge', at: DateTime.utc(2026, 12, 24), kind: Pending.message, note: 'Go on.');
+          final d = await start(t, fake, saved: {
+            'taken_back_v1': jsonEncode([TakenBack(machine: 'm1', project: 'bridge', id: 'abcdef', note: 'Go on.').toJson()]),
+            'outbox_v1': jsonEncode([p.toJson()]),
+            if (box != null) 'drafts_v1': jsonEncode({'m1/bridge/message': Draft(Reply.custom, box).toJson()}),
+          });
+          expect(sent('ask'), isEmpty);
+          expect(d.outbox, isEmpty);
+          expect(await Store.outbox(), isEmpty);
+          expect(await Store.takenBack(), isEmpty);
+          expect(d.draft(d.projects.single, Pending.message)!.note, box == null || box == 'Go on.' ? 'Go on.' : 'Go on.\n\nNow.');
+          await end(t, d);
+        }
+      });
+
+      testWidgets('without a connection it is said so, and what is written on stays', (t) async {
+        final p = Pending(id: 'abcdef', machine: 'm1', project: 'bridge', at: DateTime.utc(2026, 12, 24), kind: Pending.message, note: 'Go on.');
+        final d = await start(t, fake);
+        fake.error = LinkError('No connection.');
+        await d.write(d.projects.single, 'More.');
+        await t.pumpAndSettle();
+        await tap(t, find.text('Bridge monitoring'));
+        await tap(t, find.text('Don\'t send'));
+        d.setDraft(d.projects.single, Pending.message, null, 'Less.');
+        // Another, of an app that was closed in the middle of this.
+        await Store.saveOutbox([p]);
+        await Store.saveTakenBack([...await Store.takenBack(), const TakenBack(machine: 'm1', project: 'bridge', id: 'abcdef')]);
+        await d.saveDrafts();
+        await d.load();
+        unawaited(d.syncAll());
+        await t.pumpAndSettle();
+        expect(find.textContaining('Go on.\n\nYou are taking this back'), findsOneWidget);
+        expect(find.text('Don\'t send'), findsNothing);
+        fake.error = null;
+        await d.syncAll();
+        await t.pumpAndSettle();
+        expect(find.textContaining('taking this back'), findsNothing);
+        expect(d.draft(d.projects.single, Pending.message)!.note, 'Less.');
+        expect(sent('ask').where((r) => r['id'] == 'abcdef'), isEmpty);
+        await end(t, d);
+      });
+
+      testWidgets('is asked for once its project is there again', (t) async {
+        there(true);
+        final d = await start(t, fake), e = d.projects.single, all = fake.projects;
+        fake
+          ..projects = []
+          ..reply = (r) => r['op'] == 'cancel' ? {'version': 1, 'error': 'no such project'} : null;
+        await d.takeBack(e, 'abcdef', 'Go on.');
+        expect((await Store.drafts()).values.single.note, 'Go on.');
+        fake
+          ..projects = all
+          ..reply = null;
+        there(false);
+        await d.syncAll();
+        expect(sent('cancel'), hasLength(2));
+        expect(await Store.takenBack(), isEmpty);
+        expect(d.draft(d.projects.single, Pending.message)!.note, 'Go on.');
+        await end(t, d);
+      });
+
+      testWidgets('stays as it is if that can not be saved', (t) async {
+        there(true);
+        final d = await start(t, fake);
+        fake.error = LinkError('No connection.');
+        await d.write(d.projects.single, 'And the rest.');
+        await t.pumpAndSettle();
+        await tap(t, find.text('Bridge monitoring'));
+        final odd = _Odd.use()..onWrite = _Odd.full;
+        for (final what in ['Take it back', 'Don\'t send']) {
+          await tap(t, find.text(what));
+          expect(find.textContaining('Could not save it on this phone'), findsOneWidget);
+          expect(find.text(what), findsOneWidget);
+          await t.pump(const Duration(seconds: 5));
+          await t.pumpAndSettle();
+        }
+        odd.onWrite = null;
+        expect(d.outbox, hasLength(1));
+        await end(t, d);
+      });
+
+      testWidgets('comes back while another is being sent', (t) async {
+        final d = await start(t, fake), e = d.projects.single;
+        d.setDraft(e, Pending.message, null, 'And the rest.');
+        _Odd.use().onWrite = (key) async {
+          if (key == 'outbox_v1') d.setDraft(e, Pending.message, null, 'Go on.\n\nAnd the rest.');
+        };
+        await d.write(e, 'And the rest.');
+        expect(d.draft(e, Pending.message)!.note, 'Go on.');
+        await end(t, d);
+      });
+
+      testWidgets('is not lost with the connection', (t) async {
+        there(true);
+        final d = await start(t, fake);
+        await tap(t, find.text('Bridge monitoring'));
+        // The machine does it, but its reply gets lost, and the app is closed.
+        fake.reply = (r) {
+          there(false);
+          throw LinkError('lost');
+        };
+        await tap(t, find.text('Take it back'));
+        expect(find.textContaining('You are taking this back'), findsOneWidget);
+        expect(find.text('Take it back'), findsNothing);
+        final again = Decisions(link: (_) => fake);
+        await again.load();
+        expect(again.isTakenBack('abcdef'), isTrue);
+        fake.reply = null;
+        await again.syncAll();
+        expect(again.draft(again.projects.single, Pending.message)!.note, 'Go on.');
+        expect(again.isTakenBack('abcdef'), isFalse);
+        expect(await Store.takenBack(), isEmpty);
+        // With the machine, what was to be taken back there goes too.
+        there(true);
+        fake.error = LinkError('No connection.');
+        await again.syncAll();
+        expect(await again.takeBack(again.projects.single, 'abcdef', 'Go on.'), isNull);
+        expect(await Store.takenBack(), hasLength(1));
+        await again.removeMachine(again.machines.single);
+        expect(await Store.takenBack(), isEmpty);
+        fake.error = null;
+        await again.end();
+        await end(t, d);
+      });
+
+      testWidgets('is asked for again while the machine still has it', (t) async {
+        there(true);
+        final d = await start(t, fake);
+        for (final odd in [{'error': 'the disk is full'}, {'result': 'stored'}, {'result': 5}]) {
+          fake.asked.clear();
+          fake.reply = (r) => r['op'] == 'cancel' ? {'version': 1, ...odd} : null;
+          expect(await t.runAsync(() => d.takeBack(d.projects.single, 'abcdef', 'Go on.')), isNull);
+          expect(d.draft(d.projects.single, Pending.message), isNull);
+        }
+        fake.reply = (r) {
+          if (r['op'] == 'cancel') there(false);
+          return null;
+        };
+        await d.syncAll();
+        expect(sent('cancel'), hasLength(2));
+        expect(d.draft(d.projects.single, Pending.message)!.note, 'Go on.');
+        await end(t, d);
+      });
+    });
+
+    testWidgets('that is not to be sent is taken back, should it have arrived', (t) async {
+      final d = await start(t, fake);
+      fake.reply = (r) => r['op'] == 'ask' ? throw LinkError('lost') : null;
+      await d.write(d.projects.single, 'And the rest.');
+      final id = d.outbox.single.id;
+      d.setDraft(d.projects.single, Pending.message, null, 'Go on.');
+      await t.pumpAndSettle();
+      await tap(t, find.text('Bridge monitoring'));
+      expect(find.textContaining('Your prompt'), findsNothing);
+      await tap(t, find.text('Write to Claude'));
+      await tap(t, find.text('Don\'t send'));
+      expect(d.outbox, isEmpty);
+      expect(note(t), 'And the rest.\n\nGo on.');
+      expect(sent('cancel').single, containsPair('id', id));
+      expect(sent('ask'), hasLength(1));
+      await d.syncAll();
+      expect(sent('cancel'), hasLength(1));
+      // Had Claude read it, the author hears of that.
+      fake.reply = (r) => r['op'] == 'cancel' ? {'version': 1, 'result': 'received'} : r['op'] == 'ask' ? throw LinkError('lost') : null;
+      await d.write(d.projects.single, 'More.');
+      await t.pumpAndSettle();
+      await tap(t, find.text('Don\'t send'));
+      expect(find.text('Claude had already read it.'), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('being written survives, and one that can not be saved', (t) async {
+      final d = await start(t, fake);
+      await tap(t, find.text('Bridge monitoring'));
+      await tap(t, find.text('Write to Claude'));
+      await t.enterText(find.byType(TextField), 'Half a tho');
+      await t.pump(const Duration(seconds: 1));
+      expect((await Store.drafts()).values.single.note, 'Half a tho');
+      final odd = _Odd.use()..onWrite = _Odd.full;
+      await tap(t, find.text('Send'));
+      expect(find.textContaining('Could not save your message'), findsOneWidget);
+      odd.onWrite = null;
+      expect(note(t), 'Half a tho');
+      expect(send(t).onPressed, isNotNull);
+      expect(sent('ask'), isEmpty);
+      // Its project goes: the words stay.
+      fake.projects = [];
+      await d.syncAll();
+      await t.pumpAndSettle();
+      expect(find.textContaining('What you were writing:\n\nHalf a tho'), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('is not sent twice, nor longer than Claude can be shown', (t) async {
+      final d = await start(t, fake);
+      await tap(t, find.text('Bridge monitoring'));
+      await tap(t, find.text('Write to Claude'));
+      d.setDraft(d.projects.single, Pending.message, null, 'x' * 6001);
+      await d.syncAll();
+      await t.pumpAndSettle();
+      expect(note(t), hasLength(6001));
+      expect(send(t).onPressed, isNull);
+      await t.enterText(find.byType(TextField), 'x' * 6000);
+      await t.pump();
+      final press = send(t).onPressed!;
+      press();
+      await t.pump();
+      if (t.any(find.text('Send'))) expect(send(t).onPressed, isNull);
+      await t.pumpAndSettle();
+      expect(sent('ask'), hasLength(1));
+      await end(t, d);
+    });
+
+    testWidgets('needs a newer helper', (t) async {
+      fake.takesMessages = false;
+      (fake.projects.single['session'] as Map)['turn'] = null;
+      final d = await start(t, fake);
+      await tap(t, find.text('Bridge monitoring'));
+      await tap(t, find.text('Write to Claude'));
+      await t.enterText(find.byType(TextField), 'Go on.');
+      await t.pump();
+      expect(find.textContaining('too old for messages'), findsOneWidget);
+      expect(find.textContaining('is idle, or waits for a background job'), findsOneWidget);
+      expect(send(t).onPressed, isNull);
+      await end(t, d);
+    });
+
+    testWidgets('whose project is gone is not thrown away', (t) async {
+      final d = await start(t, fake);
+      fake.error = LinkError('No connection.');
+      await d.write(d.projects.single, 'Go on with the paper.');
+      fake
+        ..error = null
+        ..projects = []
+        ..reply = (r) => r['op'] == 'ask' ? {'version': 1, 'error': 'no such project'} : null;
+      await d.syncAll();
+      await t.pumpAndSettle();
+      expect(find.textContaining('You wrote: Go on with the paper.'), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('leaves Send in sight above the keyboard, also with large letters', (t) async {
+      t.platformDispatcher.textScaleFactorTestValue = 1.8;
+      addTearDown(t.platformDispatcher.clearAllTestValues);
+      final d = await start(t, fake, size: const Size(320, 568));
+      await tap(t, find.text('Bridge monitoring'));
+      await tap(t, find.text('Write to Claude'));
+      await t.enterText(find.byType(TextField), 'Line\n' * 12);
+      t.view.viewInsets = const FakeViewPadding(bottom: 500);
+      addTearDown(t.view.resetViewInsets);
+      await t.pumpAndSettle();
+      expect(find.text('Send').hitTestable(), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await end(t, d);
+    });
   });
 
   testWidgets('the place of the session', (t) async {
