@@ -65,7 +65,8 @@ class FakeMachine implements Link {
     if (reply?.call(request) case final r?) return r;
     return switch (request['op']) {
       'list' => {'version': 1, 'host': 'node12', 'projects': projects, 'elsewhere': elsewhere, if (takesMessages) 'can': ['message']},
-      'answer' || 'ask' || 'cancel' => {'version': 1, 'result': 'stored'},
+      'answer' || 'ask' => {'version': 1, 'result': 'stored'},
+      'cancel' => {'version': 1, 'result': 'cancelled'},
       'add' || 'remove' => {'version': 1, 'result': 'chosen'},
       'prompts' => {
           'version': 1,

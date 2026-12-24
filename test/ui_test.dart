@@ -1172,6 +1172,103 @@ void main() {
         await end(t, d);
       });
 
+      testWidgets('is not, if Claude had read it with a newer one', (t) async {
+        there(true);
+        final d = await start(t, fake);
+        await tap(t, find.text('Bridge monitoring'));
+        fake.reply = (r) {
+          if (r['op'] != 'cancel') return null;
+          there(false);
+          fake.projects.single['message'] = {'id': 'newer1', 'note': 'And stop.', 'at': '', 'read': '2026-12-22T10:00:00Z'};
+          return {'version': 1, 'result': 'received'};
+        };
+        await tap(t, find.text('Take it back'));
+        expect(find.text('Claude had already read it.'), findsOneWidget);
+        expect(d.draft(d.projects.single, Pending.message), isNull);
+        expect(await Store.takenBack(), isEmpty);
+        await end(t, d);
+      });
+
+      testWidgets('is not cut, however long it is with what is there', (t) async {
+        final d = await start(t, fake);
+        await tap(t, find.text('Bridge monitoring'));
+        await tap(t, find.text('Write to Claude'));
+        d.setDraft(d.projects.single, Pending.message, null, 'x' * 8000);
+        await d.syncAll();
+        await t.pumpAndSettle();
+        await t.enterText(find.byType(TextField), 'x' * 8001);
+        expect(d.draft(d.projects.single, Pending.message)!.note, hasLength(8001));
+        await end(t, d);
+      });
+
+      testWidgets('is not lost, nor doubled, when the app is closed in between', (t) async {
+        // As it is saved: before its words are in the box, and just after.
+        for (final box in [null, 'Go on.', 'Go on.\n\nNow.', 'Now.']) {
+          final p = Pending(id: 'abcdef', machine: 'm1', project: 'bridge', at: DateTime.utc(2026, 12, 24), kind: Pending.message, note: 'Go on.');
+          final d = await start(t, fake, saved: {
+            'taken_back_v1': jsonEncode([TakenBack(machine: 'm1', project: 'bridge', id: 'abcdef', note: 'Go on.').toJson()]),
+            'outbox_v1': jsonEncode([p.toJson()]),
+            if (box != null) 'drafts_v1': jsonEncode({'m1/bridge/message': Draft(Reply.custom, box).toJson()}),
+          });
+          expect(sent('ask'), isEmpty);
+          expect(d.outbox, isEmpty);
+          expect(await Store.outbox(), isEmpty);
+          expect(await Store.takenBack(), isEmpty);
+          expect(d.draft(d.projects.single, Pending.message)!.note, box == null || box == 'Go on.' ? 'Go on.' : 'Go on.\n\nNow.');
+          await end(t, d);
+        }
+      });
+
+      testWidgets('is asked for once its project is there again', (t) async {
+        there(true);
+        final d = await start(t, fake), e = d.projects.single, all = fake.projects;
+        fake
+          ..projects = []
+          ..reply = (r) => r['op'] == 'cancel' ? {'version': 1, 'error': 'no such project'} : null;
+        await d.takeBack(e, 'abcdef', 'Go on.');
+        expect((await Store.drafts()).values.single.note, 'Go on.');
+        fake
+          ..projects = all
+          ..reply = null;
+        there(false);
+        await d.syncAll();
+        expect(sent('cancel'), hasLength(2));
+        expect(await Store.takenBack(), isEmpty);
+        expect(d.draft(d.projects.single, Pending.message)!.note, 'Go on.');
+        await end(t, d);
+      });
+
+      testWidgets('stays as it is if that can not be saved', (t) async {
+        there(true);
+        final d = await start(t, fake);
+        fake.error = LinkError('No connection.');
+        await d.write(d.projects.single, 'And the rest.');
+        await t.pumpAndSettle();
+        await tap(t, find.text('Bridge monitoring'));
+        final odd = _Odd.use()..onWrite = _Odd.full;
+        for (final what in ['Take it back', 'Don\'t send']) {
+          await tap(t, find.text(what));
+          expect(find.textContaining('Could not save it on this phone'), findsOneWidget);
+          expect(find.text(what), findsOneWidget);
+          await t.pump(const Duration(seconds: 5));
+          await t.pumpAndSettle();
+        }
+        odd.onWrite = null;
+        expect(d.outbox, hasLength(1));
+        await end(t, d);
+      });
+
+      testWidgets('comes back while another is being sent', (t) async {
+        final d = await start(t, fake), e = d.projects.single;
+        d.setDraft(e, Pending.message, null, 'And the rest.');
+        _Odd.use().onWrite = (key) async {
+          if (key == 'outbox_v1') d.setDraft(e, Pending.message, null, 'Go on.\n\nAnd the rest.');
+        };
+        await d.write(e, 'And the rest.');
+        expect(d.draft(e, Pending.message)!.note, 'Go on.');
+        await end(t, d);
+      });
+
       testWidgets('is not lost with the connection', (t) async {
         there(true);
         final d = await start(t, fake);
@@ -1239,6 +1336,12 @@ void main() {
       expect(sent('ask'), hasLength(1));
       await d.syncAll();
       expect(sent('cancel'), hasLength(1));
+      // Had Claude read it, the author hears of that.
+      fake.reply = (r) => r['op'] == 'cancel' ? {'version': 1, 'result': 'received'} : r['op'] == 'ask' ? throw LinkError('lost') : null;
+      await d.write(d.projects.single, 'More.');
+      await t.pumpAndSettle();
+      await tap(t, find.text('Don\'t send'));
+      expect(find.text('Claude had already read it.'), findsOneWidget);
       await end(t, d);
     });
 

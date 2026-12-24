@@ -777,7 +777,7 @@ def doing(session):
     noticed, turn = DOING.get(str(noted(session, "status"))), last.get("at")
     if noticed:
         if noticed == "idle" and state == "working":
-            turn = since  # interrupted, or it failed: no hook tells of that
+            turn = session.get("started") or since  # interrupted, or it failed: no hook tells of that
         state, at = noticed, noted(session, "statusUpdatedAt")
         if isinstance(at, (int, float)) and 0 < at < 4e12:
             since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at / 1000))
@@ -1141,7 +1141,7 @@ def astray(line, session):
 
 def on_prompt(data):
     before = load(session_path(data["session_id"])) or {}
-    session = update_session(data, state="working", fresh=False)
+    session = update_session(data, state="working", fresh=False, started=now())
     # One that seemed to have moved, but is used again.
     project = own_project(session, starting=before.get("state") == "moved")
     typed = squeezed(str(data.get("prompt", "")))
@@ -1188,26 +1188,37 @@ def on_edit(data):
 
 
 def on_stop(data):
-    session = update_session(data)
+    session = update_session(data, fresh=False)  # with an accepted plan it starts without a prompt
     said = data.get("last_assistant_message")
     # Only of the projects: the others are none of the author's app's business.
     said = said if isinstance(said, str) and folder_of(session["dir"]) else ""
     jobs, wakes = (len(v) if isinstance(v, list) else 0 for v in (data.get("background_tasks"), data.get("session_crons")))
     save(session_path(data["session_id"], ".last"), {"text": short_text(said, SAID_LIMIT), "at": now(), "jobs": jobs, "wakes": wakes})
+    goes_on = False
+    try:
+        goes_on = has_to_mend(session, data)
+    finally:  # whatever the file is like, the turn is over
+        if not goes_on:
+            update_session(data, state="idle")
+
+
+def has_to_mend(session, data):
+    """Whether Claude goes on, as its questions file has mistakes to mend."""
     project = own_project(session)
-    if project and not data.get("stop_hook_active"):
-        head, questions, problems = project.questions()
-        project.remember(head, questions)
-        problems = project.to_tell(head, problems)
-        # Once for each state of the file, not after every turn.
-        mark = hashlib.sha256(json.dumps(problems).encode()).hexdigest()
-        if problems and project.info().get("told") != mark:
-            project.register(told=mark)
-            text = [complaint(project, problems)] + ([] if session.get("introduced") == told_of(project) else [introduction(session, project)])
-            say(json.dumps({"decision": "block", "reason": clean("\n\n".join(text))}))
-            update_session(data, introduced=told_of(project))
-            return
-    update_session(data, state="idle")
+    if not project or data.get("stop_hook_active"):
+        return False
+    head, questions, problems = project.questions()
+    project.remember(head, questions)
+    problems = project.to_tell(head, problems)
+    # Once for each state of the file, not after every turn.
+    mark = hashlib.sha256(json.dumps(problems).encode()).hexdigest()
+    if not problems or project.info().get("told") == mark:
+        return False
+    project.register(told=mark)
+    text = [complaint(project, problems)] + ([] if session.get("introduced") == told_of(project) else [introduction(session, project)])
+    say(json.dumps({"decision": "block", "reason": clean("\n\n".join(text))}))
+    update_session(data, introduced=told_of(project))
+    return True
 
 
 def on_end(data):
@@ -1419,11 +1430,12 @@ def version():
 def take_over(program):
     """What types into the sessions that are open may still be of an older
     helper, as it was when their last turn ended: that one doesn't know of
-    what is new here. Has [program], this helper, take its place."""
+    what is new here. Has [program], this helper, take its place, and that of
+    one that is gone."""
     for s in everyone():
         try:
             sign = read(session_path(s["id"], ".watcher")) if s.get("host") == socket.gethostname() and alive(s) else None
-            if not sign or sign.split()[2:] == [version()]:
+            if not sign or sign.split()[2:] == [version()] and "wait" in words_of(int(sign.split()[0])):
                 continue
             env = {k: v for k, v in os.environ.items() if k != "CLAUDE_CODE_ENTRYPOINT"}
             env.update(w.split("=", 1) for w in words_of(s["pid"], "environ") if w.startswith("CLAUDE_CONFIG_DIR="))
@@ -1433,7 +1445,7 @@ def take_over(program):
                 # For it, so that the next overview doesn't start another one meanwhile.
                 replace(session_path(s["id"], ".watcher"), "%d %s %s" % (p.pid, now(), version()))
                 p.stdin.write(json.dumps({"session_id": s["id"], "claude": s["pid"]}).encode())
-        except (Trouble, OSError) as e:
+        except (Trouble, OSError, ValueError) as e:
             log("wait", e)
 
 
@@ -1685,12 +1697,16 @@ def ask(request):
 
 
 def cancel(request):
-    """Takes back a prompt that Claude hasn't received."""
-    project = Project.by_key(request.get("project"))
-    if not project or request.get("id") not in [a["id"] for a in project.asks()]:
-        return {"error": "it is not waiting any more"}
-    project.close(request["id"], "cancelled")
-    return {"result": "cancelled"}
+    """Takes back a prompt or message that Claude hasn't received. Says what
+    became of it, also when asked again: the first reply may have got lost."""
+    project, id = Project.by_key(request.get("project")), request.get("id")
+    if not project:
+        return {"error": "no such project"}
+    if not isinstance(id, str) or not ID.fullmatch(id) or load(project.path("answers", id + ".json")):
+        return {"error": "not a valid prompt"}
+    # Also one that isn't here: it may still be on its way.
+    project.close(id, "cancelled")
+    return {"result": (load(project.path("closed", id)) or {}).get("how")}
 
 
 def answer(request):

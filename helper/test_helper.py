@@ -536,7 +536,14 @@ class Projects(Helper):
     def test_taking_a_prompt_back(self):
         key = self.listed()["key"]; self.app(op="ask", project=key, id="ask001", kind="update", at="")
         self.assertEqual(self.app(op="cancel", project=key, id="ask001")["result"], "cancelled")
-        self.assertEqual(self.listed()["asks"], []); self.assertIn("error", self.app(op="cancel", project=key, id="ask001"))
+        self.assertEqual(self.listed()["asks"], []); self.assertEqual(self.app(op="cancel", project=key, id="ask001")["result"], "cancelled")  # the reply may have got lost
+        # One that is still on its way when it is taken back doesn't arrive after all.
+        self.assertEqual(self.app(op="cancel", project=key, id="ask002")["result"], "cancelled"); self.app(op="ask", project=key, id="ask002", kind="message", note="Go on.", at=""); self.assertEqual(self.listed()["asks"], [])
+        for i in ("msg001", "msg002"): self.write_to(i, "Say " + i)
+        self.run_("answers"); self.assertEqual([self.app(op="cancel", project=key, id=i)["result"] for i in ("msg001", "msg002")], ["received"] * 2); self.assertEqual(self.listed()["message"]["id"], "msg002")
+        self.app(**self.answer())
+        for bad in (dict(id="k7f3qa"), dict(id="../../x"), dict(id=5), dict(project="0" * 12)): self.assertIn("error", self.app(**dict(dict(op="cancel", project=key, id="ask003"), **bad)))
+        self.assertTrue(self.listed()["questions"][0]["answer"])
 
     def test_a_prompt_nobody_took_is_for_the_next_session(self):
         key = self.listed()["key"]; self.app(op="ask", project=key, id="ask001", kind="update", at="")
@@ -749,6 +756,24 @@ class Sessions(Helper):
         self.note(status="idle", statusUpdatedAt=1798109913140); state, since, turn = self.stands(); self.assertEqual((state, since), ("idle", "2026-12-24T10:58:33Z"))
         self.assertNotEqual(turn, before); self.assertIsNone(self.listed()["session"]["last"])
         self.note(status="idle", statusUpdatedAt=1798109999140); self.assertEqual(self.stands()[2], turn)  # still the same one
+
+    def test_two_turns_in_a_row_that_failed(self):
+        self.alive("s1"); marks = []
+        for i in range(2):
+            self.hook("prompt"); self.note(status="busy", statusUpdatedAt=1798101813140); self.stands(); self.note(status="idle", statusUpdatedAt=1798109913140 + i); marks.append(self.stands()[2]); time.sleep(1.1)
+        self.assertNotEqual(*marks)
+
+    def test_a_turn_ends_whatever_the_questions_file_is(self):
+        self.alive("s1"); os.rename(self.file, self.home + "/out.md"); os.symlink(self.home + "/out.md", self.file); marks = []
+        for i in range(2):
+            for name in ("prompt", "stop"): self.run_("hook", name, stdin=json.dumps({"session_id": "s1", "cwd": self.project, "last_assistant_message": "Done %d." % i}))
+            s = self.listed()["session"]; self.assertEqual((s["state"], s["last"]["text"]), ("idle", "Done %d." % i)); marks.append(s["turn"]); time.sleep(1.1)
+        self.assertNotEqual(*marks)
+
+    def test_a_turn_that_no_prompt_started(self):
+        """After an accepted plan with its context cleared."""
+        self.hook("start", source="clear"); self.alive("s1"); self.assertEqual(self.stands()[0], "opened")
+        self.hook("stop", last_assistant_message="Carried out."); self.assertEqual(self.stands()[0], "idle"); self.assertTrue(self.stands()[2])
 
     def test_one_that_was_only_opened(self):
         for source in ("startup", "clear"):
@@ -1201,6 +1226,10 @@ class Typing(Helper):
         while len(self.watcher()) != 3 and time.time() < end: time.sleep(0.05)  # not until(): it asks for the overview
         one = self.watcher(); self.assertEqual(len(one), 3)
         self.app(**self.answer()); self.until(lambda: self.got("sent")); self.assertEqual(self.watcher()[0], one[0])
+
+    def test_one_that_was_killed_is_replaced(self):
+        self.begin(); self.until(lambda: self.watcher()); one = self.watcher(); os.kill(int(one[0]), signal.SIGKILL); time.sleep(0.3)
+        self.app(**self.answer()); self.listed(); self.until(lambda: self.got("sent")); self.assertNotEqual(self.watcher()[0], one[0])
 
     def test_the_line_of_a_message_since_taken_back(self):
         self.begin(); self.put("prompt", "I wrote to you in Pocket Decisions: read my message and act on it."); time.sleep(0.4); self.assertEqual(self.got("sent"), "")

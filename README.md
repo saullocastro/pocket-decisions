@@ -57,7 +57,7 @@ python3 pocket_decisions.py install --allow --yes
 ~/.pocket-decisions/bin/pocket-decisions add ~/path/to/project
 ```
 
-`--allow` also lets Claude read your answers and close questions without asking you. Without it, Claude asks before reading your first answer. To renew the helper, fetch it and run `install` again; sessions may stay open. `uninstall` takes it all out again. What it knows is in `~/.pocket-decisions`.
+`--allow` also lets Claude read your answers and close questions without asking you. Without it, Claude asks before reading your first answer. To renew the helper, fetch it and run `install` again; sessions may stay open. Where machines share a home folder, sessions on the others get the new one after their next turn. `uninstall` takes it all out again. What it knows is in `~/.pocket-decisions`.
 
 ## Building
 

@@ -53,6 +53,9 @@ class Decisions extends ChangeNotifier {
   Map<String, Map<String, String>> _names = {};
   Map<String, String> _aside = {};
   List<TakenBack> _back = [];
+
+  /// Of those that were taken back, the ones that Claude had read.
+  final Set<String> _read = {};
   bool loaded = false;
   bool _disposed = false;
   Timer? _draftTimer, _late;
@@ -284,7 +287,9 @@ class Decisions extends ChangeNotifier {
       ),
       (_) => false,
     );
-    setDraft(e, Pending.message, null, '');
+    // Words of another message may have come back before these meanwhile.
+    final now = draft(e, Pending.message)?.note ?? '';
+    if (now.endsWith(text)) setDraft(e, Pending.message, null, now.substring(0, now.length - text.length).trimRight());
   }
 
   Future<void> _put(Pending p, bool Function(Pending) replaced) async {
@@ -308,18 +313,34 @@ class Decisions extends ChangeNotifier {
     unawaited(sync(p.machine));
   }
 
-  /// Takes something that hasn't arrived out of the outbox. The words of a
-  /// message go back into its box.
+  /// Takes something that hasn't arrived out of the outbox.
   Future<void> discard(Pending p) async {
     _mustBeLoaded();
-    if (p.kind != null) {
-      // It may have arrived all the same, and only the reply got lost.
-      _back = [..._back, TakenBack(machine: p.machine, project: p.project, id: p.id)];
-      await Store.saveTakenBack(_back);
-      if (p.isMessage) await _restore(p.machine, p.project, p.note);
-      unawaited(Future.microtask(() => sync(p.machine)));
+    // It may have arrived all the same, and only the reply got lost.
+    if (p.kind != null) await _remember(TakenBack(machine: p.machine, project: p.project, id: p.id));
+    await _drop(p.id);
+    if (p.kind != null) unawaited(Future.microtask(() => sync(p.machine)));
+  }
+
+  /// Takes a message out of the outbox, and its words back into the box. See
+  /// [takeBack] for what it says.
+  Future<bool?> dontSend(Pending p) async {
+    _mustBeLoaded();
+    if (!isTakenBack(p.id)) {
+      // With its words, until they are safe elsewhere: the app may be closed
+      // at any moment.
+      final b = TakenBack(machine: p.machine, project: p.project, id: p.id, note: p.note);
+      await _remember(b);
+      await _restore(p.machine, p.project, p.note);
+      await _wordsAreBack(b);
+      await _drop(p.id);
     }
-    outbox = [...outbox.where((o) => o.id != p.id)];
+    await sync(p.machine);
+    return isTakenBack(p.id) ? null : !_read.remove(p.id);
+  }
+
+  Future<void> _drop(String id) async {
+    outbox = [...outbox.where((o) => o.id != id)];
     _changed();
     await _saveOutbox();
   }
@@ -333,18 +354,57 @@ class Decisions extends ChangeNotifier {
   Future<bool?> takeBack(Entry e, String id, String note) async {
     _mustBeLoaded();
     if (!isTakenBack(id)) {
-      _back = [..._back, TakenBack(machine: e.machine.id, project: e.project.key, id: id, note: note)];
-      _changed();
-      await Store.saveTakenBack(_back);
+      await _remember(TakenBack(machine: e.machine.id, project: e.project.key, id: id, note: note));
     }
     await sync(e.machine.id);
-    if (isTakenBack(id)) return null;
-    return find(e.machine.id, e.project.key)?.project.message?.id != id;
+    return isTakenBack(id) ? null : !_read.remove(id);
+  }
+
+  Future<void> _remember(TakenBack b) async {
+    _back = [..._back, b];
+    _changed();
+    try {
+      await Store.saveTakenBack(_back);
+    } catch (_) {
+      _back = [..._back.where((o) => o != b)];
+      _changed();
+      rethrow;
+    }
+  }
+
+  Future<void> _wordsAreBack(TakenBack b) async {
+    final without = TakenBack(machine: b.machine, project: b.project, id: b.id);
+    _back = [for (final o in _back) o.id == b.id ? without : o];
+    await Store.saveTakenBack(_back);
+  }
+
+  /// Goes by what the machine said of those that were taken back, in
+  /// [became]. An older helper doesn't say: then by the overview.
+  Future<void> _settle(String machine, Map<String, String?> became) async {
+    for (final MapEntry(key: id, value: how) in became.entries) {
+      final b = _back.where((b) => b.id == id).firstOrNull;
+      if (b == null) continue;
+      final p = find(machine, b.project)?.project;
+      if (how == null && p != null && p.asks.any((a) => a.id == id)) continue; // the next time
+      final read = how == 'received' || how == null && p?.message?.id == id;
+      if (!read && b.note.isNotEmpty) {
+        await _restore(machine, b.project, b.note);
+        await _wordsAreBack(b);
+      }
+      if (outbox.any((o) => o.id == id)) await _drop(id);
+      // It may be there still, for when the project is chosen again.
+      if (how == null && p == null) continue;
+      if (read) _read.add(id);
+      _back = [..._back.where((o) => o.id != id)];
+      await Store.saveTakenBack(_back);
+    }
   }
 
   /// Puts words into the box for a message, before those that are there.
   Future<void> _restore(String machine, String project, String note) async {
     final key = '$machine/$project/${Pending.message}', old = _drafts[key]?.note ?? '';
+    // They may be there already, if the app was closed in between.
+    if (old == note || old.startsWith('$note\n\n')) return;
     _drafts[key] = Draft(Reply.custom, old.isEmpty ? note : '$note\n\n$old');
     _changed();
     await saveDrafts();
@@ -485,14 +545,17 @@ class Decisions extends ChangeNotifier {
     final link = _link(m);
     _links[id] = (link: link, since: clock.now());
     try {
-      final back = _back.where((b) => b.machine == id).toList();
-      for (final b in back) {
-        // Whatever it says: the overview shows whether it is gone.
-        await link.request({'op': 'cancel', 'project': b.project, 'id': b.id});
+      final became = <String, String?>{};
+      for (final b in _back.where((b) => b.machine == id).toList()) {
+        final reply = await link.request({'op': 'cancel', 'project': b.project, 'id': b.id});
+        became[b.id] = switch (reply['result']) {
+          final String how when how == 'cancelled' || how == 'received' => how,
+          _ => null,
+        };
         if (!machines.contains(m)) return; // removed or edited meanwhile
       }
       for (final p in outbox.where((p) => p.machine == id && p.state == PendingState.waiting).toList()) {
-        if (!outbox.contains(p)) continue; // replaced or discarded meanwhile
+        if (!outbox.contains(p) || isTakenBack(p.id)) continue; // replaced or discarded meanwhile
         final reply = await link.request(p.request);
         if (!machines.contains(m)) return; // removed or edited meanwhile
         switch (reply['result']) {
@@ -532,13 +595,7 @@ class Decisions extends ChangeNotifier {
         await _saveOutbox();
         _lookAgain(id);
       }
-      for (final b in back) {
-        final p = find(id, b.project)?.project;
-        if (p != null && p.asks.any((a) => a.id == b.id)) continue; // the next time
-        if (b.note.isNotEmpty && p?.message?.id != b.id) await _restore(id, b.project, b.note);
-        _back = [..._back.where((o) => o != b)];
-        await Store.saveTakenBack(_back);
-      }
+      await _settle(id, became);
     } on Stopped {
       // It starts over at once.
     } on LinkError catch (e) {

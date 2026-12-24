@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/overview.dart';
@@ -148,6 +149,8 @@ class _MessageScreenState extends State<MessageScreen> {
                           minLines: 2,
                           maxLines: 10,
                           maxLength: _limit,
+                          // Words that came back are not to be cut; Send looks at the length.
+                          maxLengthEnforcement: MaxLengthEnforcement.none,
                           buildCounter: (_, {required currentLength, required isFocused, maxLength}) =>
                               currentLength > _limit - 500 ? Text('$currentLength / $_limit') : null,
                           textCapitalization: TextCapitalization.sentences,
@@ -217,7 +220,7 @@ class MessagesUnderWay extends StatelessWidget {
     final decisions = DecisionsScope.of(context), e = entry;
     final there = e.project.asks.where((a) => a.kind == Pending.message).toList();
     final here = decisions.pendingOf(e).where((p) => p.isMessage && !there.any((a) => a.id == p.id)).toList();
-    Widget one(String note, String state, String label, Future<void> Function()? back) => Notice(
+    Widget one(String note, String state, String label, Future<bool?> Function()? back) => Notice(
           icon: Icons.outgoing_mail,
           text: '${note.length > 300 ? '${note.substring(0, 300).trimRight()}…' : note}\n\n$state',
           actions: [
@@ -225,7 +228,7 @@ class MessagesUnderWay extends StatelessWidget {
               TextButton(
                 onPressed: () async {
                   try {
-                    await back();
+                    if (await back() == false && context.mounted) snack(context, 'Claude had already read it.');
                   } catch (error) {
                     if (context.mounted) snack(context, 'Could not save it on this phone: $error');
                   }
@@ -243,21 +246,20 @@ class MessagesUnderWay extends StatelessWidget {
                   a.note,
                   a.typed ? 'Claude was told to read it.' : 'On ${e.machine.title}. Claude is told as soon as it is idle.',
                   'Take it back',
-                  () async {
-                    final done = await decisions.takeBack(e, a.id, a.note);
-                    if (done == false && context.mounted) snack(context, 'Claude had already read it.');
-                  },
+                  () => decisions.takeBack(e, a.id, a.note),
                 ),
         for (final p in here)
           one(
             p.note,
-            p.state != PendingState.waiting
+            decisions.isTakenBack(p.id)
+                ? 'You are taking this back. ${e.machine.title} hasn\'t confirmed it yet.'
+                : p.state != PendingState.waiting
                 ? 'On ${e.machine.title}.'
                 : p.reason == null
                 ? 'Saved on the phone, to be sent.'
                 : 'Not accepted yet: ${p.reason}',
             'Don\'t send',
-            p.state != PendingState.waiting ? null : () => decisions.discard(p),
+            decisions.isTakenBack(p.id) || p.state != PendingState.waiting ? null : () => decisions.dontSend(p),
           ),
       ],
     );
@@ -272,6 +274,7 @@ Future<void> takeBack(BuildContext context, Entry e, Iterable<String> ids) async
     for (final id in ids) {
       final reply = await link.request({'op': 'cancel', 'project': e.project.key, 'id': id});
       if (reply['error'] != null) throw LinkError('Not taken back: ${reply['error']}');
+      if (reply['result'] == 'received') throw LinkError('Not taken back: Claude had already received it.');
     }
   } on LinkError catch (error) {
     if (context.mounted) snack(context, error.message);
