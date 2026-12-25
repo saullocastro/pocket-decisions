@@ -9,7 +9,10 @@ if [ -z "$found" ]; then
   echo "v$release is not published yet."
   exit
 fi
-git fetch -q --depth 1 origin "refs/tags/v$release"
+# In a full clone, --depth would cut off its history.
+depth=
+[ "$(git rev-parse --is-shallow-repository)" = false ] || depth=--depth=1
+git fetch -q $depth origin "refs/tags/v$release"
 if git diff --quiet FETCH_HEAD -- helper/pocket_decisions.py; then
   echo "The helper is the one of v$release."
 else

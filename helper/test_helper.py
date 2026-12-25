@@ -1,7 +1,9 @@
-import hashlib, json, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, time, unittest
+import fcntl, hashlib, json, os, re, shutil, signal, stat, subprocess, sys, tempfile, threading, time, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HELPER = os.path.join(HERE, "pocket_decisions.py")
+with open(HELPER, encoding="utf-8") as f:
+    RELEASE = re.search(r'(?m)^RELEASE = "(.+?)"', f.read())[1]
 with open(os.path.join(HERE, "..", "FORMAT.md"), encoding="utf-8") as f:
     EXAMPLE = re.search(r"```markdown\n(.*?)\n```", f.read(), re.S)[1] + "\n"
 
@@ -205,7 +207,7 @@ class Renewing(Helper):
 
     def publish(self, *changes):
         text = self.read(HELPER)
-        for a, b in (('RELEASE = "0.4.0"', 'RELEASE = "9.0.1"'),) + changes:
+        for a, b in (('RELEASE = "%s"' % RELEASE, 'RELEASE = "9.0.1"'),) + changes:
             self.assertIn(a, text); text = text.replace(a, b)
         self.write(text, self.home + "/published"); self.digest = hashlib.sha256(text.encode()).hexdigest()
     def renew(self, **more):  # asks the helper that is installed, as the phone does
@@ -216,7 +218,7 @@ class Renewing(Helper):
         self.assertEqual([n for n in os.listdir(self.home + "/.pocket-decisions") if n.startswith("new-")], [])
 
     def test_the_new_one_takes_its_place(self):
-        self.assertEqual(self.app(op="list")["release"], "0.4.0"); self.assertIn("renew", self.app(op="list")["can"])
+        self.assertEqual(self.app(op="list")["release"], RELEASE); self.assertIn("renew", self.app(op="list")["can"])
         self.assertEqual(self.renew(), {"result": "renewed", "release": "9.0.1"})
         self.assertIn("https://raw.githubusercontent.com/saullocastro/pocket-decisions/v9.0.1/helper/pocket_decisions.py", self.read(self.home + "/curled"))
         self.assertIn('RELEASE = "9.0.1"', self.read(self.mine)); self.assertEqual(self.read(self.settings), self.before[1])
@@ -1203,11 +1205,24 @@ if sys.argv[1] == "--server":  # has a terminal, and in it what the test wants
     threading.Thread(target=drain, daemon=True).start()
     while True: s.accept()[0].close()
 args = sys.argv[1:]
-file("to", " ".join(args[:args.index("action")]) + ";" + os.environ["ZELLIJ_SESSION_ID"])
+if args[0] == "list-sessions": print("abc123 [Created 2s ago] (current)\nold [Created 2days ago] (EXITED - attach to resurrect)\n" + ("" if file("nameless") else "my work [Created 1h 2s ago] \n")); sys.exit()
+if args[0] == "attach":  # a terminal: the pane gets its size, until another comes
+    import fcntl, struct, termios, time
+    rows, columns = struct.unpack("4H", fcntl.ioctl(0, termios.TIOCGWINSZ, b"0" * 8))[:2]
+    file("attached", "%%s %%d %%d %%s\n" %% (" ".join(args[1:]), rows, columns, "ZELLIJ" in os.environ or "ZELLIJ_PANE_ID" in os.environ), "a"); file("stuck") or file("cut", ""); file("rows", str(rows)); file("astray") or file("here", "1")
+    def leave(*a): file("here", ""); file("left", "x", "a"); sys.exit()
+    signal.signal(signal.SIGTERM, leave)
+    for i in range(10 ** 6):
+        print("x" * 5000, flush=True); time.sleep(0.001)
+        if i == 30: file("drew", "1")  # more than a terminal takes unread
+if args[:2] == ["--session", "abc123"] and "--all" in args: print("[]"); sys.exit()  # another has that name now
+if args[0] == "action": file("to", ";" + os.environ["ZELLIJ_SESSION_ID"])
+elif args[1] != "my work": file("to", " ".join(args[:args.index("action")]) + ";" + os.environ["ZELLIJ_SESSION_ID"])
 args = args[args.index("action") + 1:]
-if args[0] == "list-panes": print('[{"id": 7, "is_plugin": true, "tab_name": "no"}, {"id": 7, "is_plugin": false, "tab_name": "Bridge"}]'); sys.exit()
-assert args[args.index("--pane-id") + 1] == "7"
+if args[0] == "list-panes": print('[{"id": 7, "is_plugin": true, "tab_name": "no", "pane_x": 0, "pane_columns": 30}, {"id": 7, "is_plugin": false, "tab_name": "Bridge", "pane_x": 30, "pane_columns": 33}]'); sys.exit()
 if args[0] in file("fails").split(): sys.exit("no " + args[0])
+if args[0] == "list-clients": print("CLIENT_ID  ZELLIJ_PANE_ID RUNNING_COMMAND" + ("\n1  terminal_7  claude" if file("open") or file("here") else "")); sys.exit()
+assert args[args.index("--pane-id") + 1] == "7"
 rule = "\x1b[38;5;244m\x1b[22m" + "\u2500" * 44
 if args[0] == "dump-screen":
     # Wrapped at 40 columns, with a suggestion in faint.
@@ -1216,8 +1231,12 @@ if args[0] == "dump-screen":
     lines = [text[i:i + 40] for i in range(0, len(text), 40)] or ["\x1b[2msuggestion\x1b[22m"]
     n = int(file("frame") or 0); file("frame", str(n + 1))
     footer = "  mode \u00b7 esc to interrupt" if file("busy") else file("footer") or "  mode"
-    print("\n".join([rule, " Do it?", " \u276f 1. Yes", "   2. No"] if file("dialog") else ["\u25cf Done %%d" %% (n if file("moving") else 0), "\u2500\u2500\u2500 \u2191 1 more " + "\u2500" * 9 if more else rule, "\x1b[m" + ("  " if more else "\u276f\xa0") + lines[0]] + ["  " + l for l in lines[1:]] + [rule, footer]))
+    shown = ("\n".join([rule, " Do it?", " \u276f 1. Yes", "   2. No"] if file("dialog") else ["\u25cf Done %%d" %% (n if file("moving") else 0), "\u2500\u2500\u2500 \u2191 1 more " + "\u2500" * 9 if more else rule, "\x1b[m" + ("  " if more else "\u276f\xa0") + lines[0]] + ["  " + l for l in lines[1:]] + [rule, footer]))
+    if file("scrolled"): shown = "\n".join("- Line %%d" %% i for i in range(30))
+    if file("cut"): shown = "\n".join(shown.split("\n")[:int(file("cut"))])
+    print(shown + "\n" * max(int(file("rows") or 20) - 1 - shown.count("\n"), 0) if not file("cut") else shown)
     if text and file("opens"): file(file("opens"), '{"parkedJobId": "a1"}')  # just after this look
+elif args[0] == "scroll-to-bottom": file("scrolled", "")
 elif args[0] == "paste": file("lost", args[-1] + "\n", "a") if file("hangs") else file("prompt", file("intrude") + args[-1], "a")
 elif args[0] == "send-keys": file("sent", file("prompt") + "\n", "a"); file("back") or file("prompt", "")
 """ % sys.executable
@@ -1365,6 +1384,64 @@ class Typing(Helper):
         self.begin(); self.put("low", "1"); self.app(**self.answer()); self.until(lambda: self.listed()["trouble"]); self.assertEqual(self.got("sent"), "")
         self.put("low", ""); self.until(lambda: self.got("sent")); self.assertEqual(self.got("sent").count("I answered"), 1)
 
+    def test_left_so_low_that_the_prompt_is_cut_off(self):
+        for cut in ("3", "2"):  # after the first line of the prompt, or before it
+            with self.subTest(cut):
+                self.setUp(); self.begin(); self.claude_says(status="idle"); self.put("cut", cut); self.app(**self.answer()); self.until(lambda: self.got("sent"))
+                self.assertEqual(self.got("sent").count("I answered"), 1); self.until(lambda: self.got("left")); self.assertTrue(self.got("drew"))
+                self.assertEqual(self.got("attached"), "my work options --on-force-close detach 50 63 False\n")  # by its name now, as wide as it was, and not ending it afterwards
+    def test_low_with_the_whole_prompt(self):  # but not room for the line
+        self.begin(); self.claude_says(status="idle"); self.put("rows", "8"); self.app(**self.answer()); self.until(lambda: self.got("sent")); self.assertIn(" 50 ", self.got("attached"))
+    def test_left_scrolled_up(self):
+        self.begin(); self.claude_says(status="idle"); self.put("scrolled", "1"); self.app(**self.answer()); self.until(lambda: self.got("sent")); self.until(lambda: self.got("left"))
+    def test_open_and_low(self):
+        self.begin(); self.claude_says(status="idle"); self.put("open", "1"); self.put("cut", "3"); self.app(**self.answer()); self.until(lambda: self.got("sent"))
+        self.assertEqual((self.got("sent").count("I answered"), self.got("attached")), (1, ""))
+    def test_open_and_low_with_a_draft(self):
+        self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.claude_says(status="idle"); self.put("open", "1"); self.put("cut", "3"); self.put("prompt", "half"); self.app(**self.answer())
+        self.until(lambda: "something is written" in (self.listed()["trouble"] or "")); self.assertEqual((self.got("sent"), self.got("prompt")), ("", "half"))
+    def test_open_and_low_and_something_else_comes(self):
+        self.begin(); self.claude_says(status="idle"); self.put("open", "1"); self.put("cut", "3"); self.put("intrude", "x"); self.app(**self.answer())
+        self.until(lambda: "Enter not pressed" in (self.listed()["trouble"] or "")); self.assertEqual(self.got("sent"), "")
+    def test_open_and_scrolled_up_is_left_so(self):
+        self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.claude_says(status="idle"); self.put("open", "1"); self.put("scrolled", "1"); self.app(**self.answer())
+        self.until(lambda: "prompt can't be seen" in (self.listed()["trouble"] or "")); self.assertEqual((self.got("sent"), self.got("attached"), self.got("scrolled")), ("", "", "1"))
+    def test_cut_off_while_claude_asks_or_works(self):
+        for status in ("waiting", "busy", None):
+            with self.subTest(status):
+                self.setUp(); self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.claude_says(**{"status": status} if status else {}); self.put("cut", "3"); self.app(**self.answer())
+                self.until(lambda: "asking something" in (self.listed()["trouble"] or "")); self.assertEqual((self.got("sent"), self.got("prompt"), self.got("attached")), ("", "", ""))
+    def test_left_low_with_a_draft(self):
+        self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.claude_says(status="idle"); self.put("cut", "2"); self.put("prompt", "half"); self.app(**self.answer())
+        self.until(lambda: "something is written" in (self.listed()["trouble"] or "")); time.sleep(0.5); self.assertEqual((self.got("sent"), self.got("attached").count("\n")), ("", 1))
+    def test_left_low_and_it_does_not_help(self):  # not again and again
+        self.begin(); self.claude_says(status="idle"); self.put("cut", "2"); self.put("stuck", "1"); self.app(**self.answer()); self.until(lambda: self.got("left")); time.sleep(1)
+        self.assertEqual((self.got("sent"), self.got("attached").count("\n")), ("", 1))
+    def test_taken_back_while_it_looks(self):
+        self.begin(); self.claude_says(status="idle"); self.put("cut", "2"); self.put("stuck", "1"); key = self.listed()["key"]; self.app(op="ask", project=key, id="msg001", kind="message", note="Go on.", at="")
+        self.until(lambda: self.got("attached")); self.assertEqual(self.app(op="cancel", project=key, id="msg001")["result"], "cancelled"); self.put("cut", ""); self.until(lambda: self.got("left")); time.sleep(0.3)
+        self.assertEqual((self.got("prompt"), self.got("sent")), ("", ""))
+    def test_only_one_types_at_a_time(self):
+        self.begin()
+        with open(self.home + "/.pocket-decisions/sessions/s1.typing", "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX); self.app(**self.answer()); time.sleep(0.8); self.assertEqual((self.got("prompt"), self.got("sent")), ("", ""))
+        self.until(lambda: self.got("sent"))
+    def test_left_low_and_it_cannot_be_shown(self):  # what can be done without is done
+        for cut in ("3", "2"):
+            with self.subTest(cut):
+                self.setUp(); self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.claude_says(status="idle"); self.put("cut", cut); self.put("nameless", "1"); self.app(**self.answer())
+                if cut == "3": self.until(lambda: self.got("sent"))
+                else: self.until(lambda: "not in the tab in front" in (self.listed()["trouble"] or "")); self.assertEqual(self.got("sent"), "")
+                self.assertEqual(self.got("attached"), ""); self.assertIn("hook view: Trouble: can't tell the name", self.got(".pocket-decisions/errors.log")); self.assertNotIn("hook wait", self.got(".pocket-decisions/errors.log"))
+    def test_shown_in_another_session(self):  # which is left at once, and nothing done there
+        self.begin(); self.claude_says(status="idle"); self.put("scrolled", "1"); self.put("astray", "1"); self.app(**self.answer()); self.until(lambda: self.got("left")); time.sleep(0.5)
+        self.assertEqual((self.got("sent"), self.got("scrolled"), self.got("attached").count("\n")), ("", "1", 1))
+    def test_who_has_it_open_cannot_be_told(self):
+        self.begin(); self.claude_says(status="idle"); self.put("fails", "list-clients"); self.app(**self.answer()); self.until(lambda: self.got("sent")); self.assertEqual(self.got("attached"), "")
+    def test_low_again_later(self):  # looked at again at once, once it was seen in between
+        self.begin(); self.claude_says(status="idle"); self.put("cut", "2"); self.app(**self.answer()); self.until(lambda: self.got("sent")); self.hook("prompt"); self.hook("stop"); self.until(lambda: self.got("left"))
+        self.put("cut", ""); self.put("rows", "20"); self.put("prompt", "half"); self.app(**dict(self.answer(), id="ans002")); time.sleep(0.6); self.put("prompt", ""); self.put("cut", "2"); self.put("rows", "8")
+        self.until(lambda: self.got("sent").count("\n") == 2)
     def test_why_it_waits(self):
         self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.put("prompt", "half"); self.app(**self.answer())
         self.until(lambda: "something is written" in (self.listed()["trouble"] or "")); self.put("dialog", "1")

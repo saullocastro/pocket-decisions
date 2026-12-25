@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1 (2026-12-25)
+
+After installing it, the app offers to renew the helper on each machine: tap *Renew*. Sessions may stay open.
+
+- **Messages and answers reach an idle Claude however its session was left.** zellij keeps the size of the last screen a session was shown on. After a phone with its keyboard open that could be a few lines, too few to see Claude's prompt, so the app said that Claude might be asking something, and waited until you opened the session. The same happened when a session was left scrolled up. The helper now looks at such a session in a higher view of its own for a moment, when nobody else has it open.
+- When it does have to wait because the session is open somewhere with too few lines, or scrolled up, the app says so.
+
 ## 0.4.0 (2026-12-24)
 
 After installing it, run the two commands of step 1 of the setup again on each machine, to renew the helper there. It should be the last time: from now on the app does it. Sessions may stay open.
