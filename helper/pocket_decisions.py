@@ -10,9 +10,12 @@ One file, nothing to install but Python 3.6 or later.
 What it knows is in ~/.pocket-decisions, never in the project: a cloned
 repository must not be able to bring "answers of the author" with it.
 """
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
+import pty
 import re
 import shlex
 import shutil
@@ -22,12 +25,14 @@ import struct
 import subprocess
 import sys
 import tempfile
+import termios
+import threading
 import time
 
 HOME = os.environ.get("POCKET_DECISIONS_HOME") or os.path.expanduser("~/.pocket-decisions")
 SELF = os.path.join(HOME, "bin", "pocket-decisions")
 ANSWERS = os.path.join(HOME, "bin", "pocket-answers")  # the same, for Claude's commands only
-RELEASE = "0.4.0"  # of the app: the one in which this file changed last
+RELEASE = "0.4.1"  # of the app: the one in which this file changed last
 SOURCE = "https://raw.githubusercontent.com/saullocastro/pocket-decisions/v%s/helper/pocket_decisions.py"
 MAIN = "QUESTION_TO_AUTHOR.md"
 NAME = re.compile(r"QUESTION_TO_AUTHOR(\.[\w-]+)?\.md")
@@ -1300,8 +1305,18 @@ class Pane:
     def screen(self):
         return self.action("dump-screen", "--ansi", "--pane-id", self.id)
 
+    def at_rest(self):
+        """Whether Claude Code notes for itself that it waits at its prompt:
+        not working, and no dialog is open."""
+        me = {"pid": self.claude, "host": socket.gethostname()}
+        return self.in_front() and noted(me, "status") in ("idle", "shell")
+
     def prompt(self):
-        text = prompt(self.screen()) if self.in_front() else None
+        screen = self.screen()
+        text, self.cut = prompt(screen) if self.in_front() else None, False
+        if text is None and self.at_rest():
+            text = beginning(screen)
+            self.cut = text is not None
         # After the look at the screen: the view may open during it.
         if parked(self.claude):
             raise Trouble(AGENT_VIEW)
@@ -1313,13 +1328,79 @@ class Pane:
     def only(self, text):
         """Waits until [text], and nothing else, is at the prompt."""
         for _ in range(20):
-            if self.prompt() == squeezed(text):
+            at = self.prompt()
+            if at == squeezed(text) or self.cut and at and squeezed(text).startswith(at):
                 return
             time.sleep(0.15)
         raise Trouble("typed into the session, but something else is at the prompt too; Enter not pressed")
 
     def enter(self):
         self.action("send-keys", "--pane-id", self.id, "Enter")
+
+    def hidden(self):
+        """Whether the prompt can't be seen, or hardly, only because of how the
+        session was left: zellij keeps the size of the last terminal it was
+        shown in, as of a phone with its keyboard open, and where it was
+        scrolled to. Not when it is shown somewhere now."""
+        if not self.at_rest() or self.action("list-clients").splitlines()[1:]:
+            return False
+        screen = self.screen()
+        text = prompt(screen)
+        return text is None or not text and len(screen.splitlines()) < 14
+
+    @contextlib.contextmanager
+    def shown(self):
+        """Shows the session, meanwhile, in a higher terminal that nobody
+        sees, scrolled down."""
+        name = self.to[1] if self.to else None
+        if not name:  # it can't be attached to by its id
+            said = subprocess.run([self.zellij, "list-sessions", "--no-formatting"], env=self.env, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5).stdout.decode("utf-8", "replace")
+            name = next(iter(re.findall(r"(?m)^(.+) \[Created .*\] \(current\)$", said)), None)
+        if not name:
+            raise Trouble("zellij doesn't tell the name of this session")
+        try:
+            # As wide as it is: else its text would be wrapped anew.
+            columns = max(p["pane_x"] + p["pane_columns"] for p in json.loads(self.action("list-panes", "--all", "--json")))
+        except (Trouble, ValueError, KeyError, TypeError):
+            columns = 100
+        inside = ("ZELLIJ", "ZELLIJ_PANE_ID", "ZELLIJ_SESSION_NAME", "ZELLIJ_SESSION_ID")
+        env = dict({k: v for k, v in self.env.items() if k not in inside}, TERM="xterm-256color")
+        ours, its = pty.openpty()
+        try:
+            fcntl.ioctl(its, termios.TIOCSWINSZ, struct.pack("HHHH", 50, max(columns, 40), 0, 0))
+            client = subprocess.Popen([self.zellij, "attach", name], env=env, stdin=its, stdout=its, stderr=its, start_new_session=True)
+        except BaseException:
+            os.close(ours)
+            raise
+        finally:
+            os.close(its)
+
+        def drain():  # or it would come to a halt
+            try:
+                while os.read(ours, 65536):
+                    pass
+            except OSError:
+                pass
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        try:
+            for turn in range(20):
+                time.sleep(0.15)
+                if client.poll() is not None or prompt(self.screen()) is not None:
+                    break
+                if turn == 6:
+                    self.action("scroll-to-bottom", "--pane-id", self.id)
+            yield
+        finally:
+            client.terminate()
+            try:
+                client.wait(3)
+            except subprocess.TimeoutExpired:
+                client.kill()
+                client.wait()
+            reader.join(1)
+            os.close(ours)
 
     def tab(self):
         for pane in json.loads(self.action("list-panes", "--tab", "--json")):
@@ -1331,11 +1412,8 @@ def squeezed(text):
     return "".join(text.split())
 
 
-def prompt(screen):
-    """What is written at Claude Code's prompt, without spaces (it wraps at the
-    edge); None when it isn't waiting there, as while it works or shows a
-    dialog. The prompt is what is between the last two ruled lines. Faint text
-    is a suggestion."""
+def plain(screen):
+    """The lines of [screen], without what is faint, which is a suggestion."""
     lines = []
     for line in screen.splitlines():
         text, faint = "", False
@@ -1349,14 +1427,39 @@ def prompt(screen):
             elif not faint:
                 text += piece
         lines.append(text.strip())
+    return lines
+
+
+def ruled(lines):
     # With more text than fits, the upper one says so: "--- 3 more ---".
-    rules = [i for i, line in enumerate(lines) if re.match(r"\u2500{3}.*\u2500$", line)]
+    return [i for i, line in enumerate(lines) if re.match(r"\u2500{3}.*\u2500$", line)]
+
+
+# Said around the prompt while it works, or by the agent view's, for new tasks.
+BUSY = r"esc to i|enter to \w|ctrl\+x to"
+
+
+def beginning(screen):
+    """What can be seen of the prompt in a pane so low that its end is cut
+    off; None if nothing. Not enough to tell that Claude waits there."""
+    lines = plain(screen)
+    top = (ruled(lines) or [len(lines)])[-1]
+    if not "".join(lines[top + 1:top + 2]).startswith("\u276f") or re.search(BUSY, " ".join(lines[max(top - 2, 0):top])):
+        return None
+    return squeezed("".join(lines[top + 1:])[1:])
+
+
+def prompt(screen):
+    """What is written at Claude Code's prompt, without spaces (it wraps at the
+    edge); None when it isn't waiting there, as while it works or shows a
+    dialog. The prompt is what is between the last two ruled lines."""
+    lines = plain(screen)
+    rules = ruled(lines)
     if len(rules) < 2:
         return None
     top, bottom = rules[-2:]
     around = " ".join(lines[max(top - 2, 0):top] + lines[bottom:])
-    # Not while it works, nor at the prompt of the agent view, for new tasks.
-    if not lines[top + 1].startswith("\u276f") or re.search(r"esc to i|enter to \w|ctrl\+x to", around):
+    if not lines[top + 1].startswith("\u276f") or re.search(BUSY, around):
         return None
     return squeezed("".join(lines[top + 1:bottom])[1:])
 
@@ -1385,6 +1488,9 @@ def announce(project, pane, new):
     say yes to something. Returns what it waits for, if anything."""
     at = pane.prompt()
     if at is None:
+        if pane.at_rest():
+            return ("Claude is idle, but its prompt can't be seen: the session is open somewhere, scrolled up or with only a few lines; "
+                    "scroll down there, or close the keyboard")
         return "Claude doesn't show an empty prompt; it may be asking something"
     line = next((a["typed"]["line"] for a in new if a["typed"].get("line") and squeezed(a["typed"]["line"]) == at), None)
     if line:  # typed before, but not sent
@@ -1451,6 +1557,21 @@ def take_over(program):
             log("wait", e)
 
 
+@contextlib.contextmanager
+def alone(path):
+    """Whether no other process has this open now: one that takes over begins
+    while the one before may still be typing."""
+    with open(path, "a") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            free = True
+        except BlockingIOError:
+            free = False
+        except OSError:
+            free = True  # there are no locks on this file system
+        yield free
+
+
 def on_wait(data):
     """Runs in the background from the end of a turn (or the start of the
     session), and tells Claude of new answers when it is idle."""
@@ -1461,7 +1582,7 @@ def on_wait(data):
     me = "%d %s %s" % (os.getpid(), now(), version())
     replace(mine, me)
     pause = float(os.environ.get("POCKET_DECISIONS_PAUSE") or 5)
-    before, still, sign, waiting, seen = None, 0, 0, None, time.time()
+    before, still, sign, waiting, seen, showed = None, 0, 0, None, time.time(), 0
     while True:
         time.sleep(pause)
         project = None
@@ -1502,7 +1623,16 @@ def on_wait(data):
                 before = screen
                 if still < 4:
                     continue
-            reason = announce(project, pane, new)
+            with alone(session_path(data["session_id"], ".typing")) as free:
+                if not free:
+                    continue
+                hidden = time.time() - showed > patience() and pane.hidden()
+                if hidden:
+                    showed = time.time()
+                with pane.shown() if hidden else contextlib.suppress():
+                    # What was to be told may be told or taken back by now.
+                    new = untold(project) if read(mine) in (me, None) else []
+                    reason = announce(project, pane, new) if new else None
             if not reason:
                 waiting = None
                 project.register(trouble=None)
