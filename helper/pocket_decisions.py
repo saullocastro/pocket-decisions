@@ -1295,8 +1295,8 @@ class Pane:
         s = stat_of(self.claude)
         return bool(s) and s[0] not in "TtZX" and s[2] == s[5]
 
-    def action(self, *words):
-        r = subprocess.run([self.zellij] + self.to + ["action"] + list(words), env=self.env, stdin=subprocess.DEVNULL,
+    def action(self, *words, to=None):
+        r = subprocess.run([self.zellij] + (to or self.to) + ["action"] + list(words), env=self.env, stdin=subprocess.DEVNULL,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
         if r.returncode:
             raise Trouble("zellij %s: %s" % (words[0], short(r.stderr.decode("utf-8", "replace"), 200)))
@@ -1342,23 +1342,70 @@ class Pane:
         session was left: zellij keeps the size of the last terminal it was
         shown in, as of a phone with its keyboard open, and where it was
         scrolled to. Not when it is shown somewhere now."""
-        if not self.at_rest() or self.action("list-clients").splitlines()[1:]:
-            return False
-        screen = self.screen()
+        try:
+            if not self.at_rest() or self.clients():
+                return False
+            screen = self.screen()
+        except (Trouble, OSError, subprocess.SubprocessError):
+            return False  # nothing that is needed otherwise
         text = prompt(screen)
         return text is None or not text and len(screen.splitlines()) < 14
+
+    def clients(self):
+        return self.action("list-clients").splitlines()[1:]
+
+    def name(self):
+        """What the session is called now: a client can only attach by that.
+        The environment has the name it began with, which another may have
+        by now, so it is the one that has the same panes."""
+        if self.to:
+            return self.to[1]
+        said = subprocess.run([self.zellij, "list-sessions", "--no-formatting"], env=self.env, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5).stdout.decode("utf-8", "replace")
+        look, found = ["list-panes", "--all", "--json"], []
+        for name in re.findall(r"(?m)^(.+) \[Created [^]]*\] ?(?:\(current\))?$", said):
+            try:
+                if self.action(*look, to=["--session", name]) == self.action(*look):
+                    found.append(name)
+            except (Trouble, subprocess.TimeoutExpired):
+                pass
+        if len(found) != 1:
+            raise Trouble("can't tell the name of this zellij session")
+        return found[0]
 
     @contextlib.contextmanager
     def shown(self):
         """Shows the session, meanwhile, in a higher terminal that nobody
-        sees, scrolled down."""
-        name = self.to[1] if self.to else None
-        if not name:  # it can't be attached to by its id
-            said = subprocess.run([self.zellij, "list-sessions", "--no-formatting"], env=self.env, stdin=subprocess.DEVNULL,
-                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5).stdout.decode("utf-8", "replace")
-            name = next(iter(re.findall(r"(?m)^(.+) \[Created .*\] \(current\)$", said)), None)
-        if not name:
-            raise Trouble("zellij doesn't tell the name of this session")
+        sees, scrolled down. Without it, if that doesn't work."""
+        client = ours = None
+        try:
+            try:
+                client, ours = self.attach()
+                for turn in range(20):
+                    time.sleep(0.15)
+                    if client.poll() is not None or prompt(self.screen()) is not None:
+                        break
+                    if turn == 6:
+                        if not self.clients():
+                            break  # it is in another one, whatever the name said
+                        self.action("scroll-to-bottom", "--pane-id", self.id)
+            except (Trouble, OSError, ValueError, subprocess.SubprocessError) as e:
+                log("view", e)
+            yield
+        finally:
+            if client:
+                client.terminate()
+                try:
+                    client.wait(3)
+                except subprocess.TimeoutExpired:
+                    client.kill()
+                    client.wait()
+                os.close(ours)
+
+    def attach(self):
+        """Such a terminal with the session in it: the process, and the end
+        of the terminal to close after it."""
+        name = self.name()
         try:
             # As wide as it is: else its text would be wrapped anew.
             columns = max(p["pane_x"] + p["pane_columns"] for p in json.loads(self.action("list-panes", "--all", "--json")))
@@ -1369,7 +1416,10 @@ class Pane:
         ours, its = pty.openpty()
         try:
             fcntl.ioctl(its, termios.TIOCSWINSZ, struct.pack("HHHH", 50, max(columns, 40), 0, 0))
-            client = subprocess.Popen([self.zellij, "attach", name], env=env, stdin=its, stdout=its, stderr=its, start_new_session=True)
+            # Zellij can be set to end the session with a client that is
+            # stopped: never this one.
+            client = subprocess.Popen([self.zellij, "attach", name, "options", "--on-force-close", "detach"],
+                                      env=env, stdin=its, stdout=its, stderr=its, start_new_session=True)
         except BaseException:
             os.close(ours)
             raise
@@ -1382,25 +1432,8 @@ class Pane:
                     pass
             except OSError:
                 pass
-        reader = threading.Thread(target=drain, daemon=True)
-        reader.start()
-        try:
-            for turn in range(20):
-                time.sleep(0.15)
-                if client.poll() is not None or prompt(self.screen()) is not None:
-                    break
-                if turn == 6:
-                    self.action("scroll-to-bottom", "--pane-id", self.id)
-            yield
-        finally:
-            client.terminate()
-            try:
-                client.wait(3)
-            except subprocess.TimeoutExpired:
-                client.kill()
-                client.wait()
-            reader.join(1)
-            os.close(ours)
+        threading.Thread(target=drain, daemon=True).start()
+        return client, ours
 
     def tab(self):
         for pane in json.loads(self.action("list-panes", "--tab", "--json")):
@@ -1489,8 +1522,9 @@ def announce(project, pane, new):
     at = pane.prompt()
     if at is None:
         if pane.at_rest():
-            return ("Claude is idle, but its prompt can't be seen: the session is open somewhere, scrolled up or with only a few lines; "
-                    "scroll down there, or close the keyboard")
+            return "Claude is idle, but its prompt can't be seen: " + (
+                "the session is open somewhere, scrolled up or with only a few lines; scroll down there, or close the keyboard" if pane.clients()
+                else "its pane is too low, or not in the tab in front; open the session")
         return "Claude doesn't show an empty prompt; it may be asking something"
     line = next((a["typed"]["line"] for a in new if a["typed"].get("line") and squeezed(a["typed"]["line"]) == at), None)
     if line:  # typed before, but not sent
@@ -1626,10 +1660,11 @@ def on_wait(data):
             with alone(session_path(data["session_id"], ".typing")) as free:
                 if not free:
                     continue
-                hidden = time.time() - showed > patience() and pane.hidden()
-                if hidden:
-                    showed = time.time()
-                with pane.shown() if hidden else contextlib.suppress():
+                hidden = pane.hidden()
+                look = hidden and time.time() - showed > 10 * patience()
+                # Not soon again if it doesn't help, as in a split.
+                showed = (time.time() if look else showed) if hidden else 0
+                with pane.shown() if look else contextlib.suppress():
                     # What was to be told may be told or taken back by now.
                     new = untold(project) if read(mine) in (me, None) else []
                     reason = announce(project, pane, new) if new else None

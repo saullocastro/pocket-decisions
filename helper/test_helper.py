@@ -1205,22 +1205,24 @@ if sys.argv[1] == "--server":  # has a terminal, and in it what the test wants
     threading.Thread(target=drain, daemon=True).start()
     while True: s.accept()[0].close()
 args = sys.argv[1:]
-if args[0] == "list-sessions": print("other [Created 2s ago] \nmy work [Created 1h 2s ago] (current)\n" if not file("nameless") else "other [Created 2s ago]"); sys.exit()
+if args[0] == "list-sessions": print("abc123 [Created 2s ago] (current)\nold [Created 2days ago] (EXITED - attach to resurrect)\n" + ("" if file("nameless") else "my work [Created 1h 2s ago] \n")); sys.exit()
 if args[0] == "attach":  # a terminal: the pane gets its size, until another comes
     import fcntl, struct, termios, time
     rows, columns = struct.unpack("4H", fcntl.ioctl(0, termios.TIOCGWINSZ, b"0" * 8))[:2]
-    file("attached", "%%s %%d %%d %%s\n" %% (args[1], rows, columns, "ZELLIJ" in os.environ or "ZELLIJ_PANE_ID" in os.environ), "a"); file("stuck") or file("cut", ""); file("rows", str(rows))
-    def leave(*a): file("left", "x", "a"); sys.exit()
+    file("attached", "%%s %%d %%d %%s\n" %% (" ".join(args[1:]), rows, columns, "ZELLIJ" in os.environ or "ZELLIJ_PANE_ID" in os.environ), "a"); file("stuck") or file("cut", ""); file("rows", str(rows)); file("astray") or file("here", "1")
+    def leave(*a): file("here", ""); file("left", "x", "a"); sys.exit()
     signal.signal(signal.SIGTERM, leave)
     for i in range(10 ** 6):
         print("x" * 5000, flush=True); time.sleep(0.001)
         if i == 30: file("drew", "1")  # more than a terminal takes unread
-file("to", " ".join(args[:args.index("action")]) + ";" + os.environ["ZELLIJ_SESSION_ID"])
+if args[:2] == ["--session", "abc123"] and "--all" in args: print("[]"); sys.exit()  # another has that name now
+if args[0] == "action": file("to", ";" + os.environ["ZELLIJ_SESSION_ID"])
+elif args[1] != "my work": file("to", " ".join(args[:args.index("action")]) + ";" + os.environ["ZELLIJ_SESSION_ID"])
 args = args[args.index("action") + 1:]
 if args[0] == "list-panes": print('[{"id": 7, "is_plugin": true, "tab_name": "no", "pane_x": 0, "pane_columns": 30}, {"id": 7, "is_plugin": false, "tab_name": "Bridge", "pane_x": 30, "pane_columns": 33}]'); sys.exit()
-if args[0] == "list-clients": print("CLIENT_ID  ZELLIJ_PANE_ID RUNNING_COMMAND" + ("\n1  terminal_7  claude" if file("open") else "")); sys.exit()
-assert args[args.index("--pane-id") + 1] == "7"
 if args[0] in file("fails").split(): sys.exit("no " + args[0])
+if args[0] == "list-clients": print("CLIENT_ID  ZELLIJ_PANE_ID RUNNING_COMMAND" + ("\n1  terminal_7  claude" if file("open") or file("here") else "")); sys.exit()
+assert args[args.index("--pane-id") + 1] == "7"
 rule = "\x1b[38;5;244m\x1b[22m" + "\u2500" * 44
 if args[0] == "dump-screen":
     # Wrapped at 40 columns, with a suggestion in faint.
@@ -1387,7 +1389,7 @@ class Typing(Helper):
             with self.subTest(cut):
                 self.setUp(); self.begin(); self.claude_says(status="idle"); self.put("cut", cut); self.app(**self.answer()); self.until(lambda: self.got("sent"))
                 self.assertEqual(self.got("sent").count("I answered"), 1); self.until(lambda: self.got("left")); self.assertTrue(self.got("drew"))
-                self.assertEqual(self.got("attached"), "my work 50 63 False\n")  # by its name, as wide as it was
+                self.assertEqual(self.got("attached"), "my work options --on-force-close detach 50 63 False\n")  # by its name now, as wide as it was, and not ending it afterwards
     def test_low_with_the_whole_prompt(self):  # but not room for the line
         self.begin(); self.claude_says(status="idle"); self.put("rows", "8"); self.app(**self.answer()); self.until(lambda: self.got("sent")); self.assertIn(" 50 ", self.got("attached"))
     def test_left_scrolled_up(self):
@@ -1424,8 +1426,22 @@ class Typing(Helper):
         with open(self.home + "/.pocket-decisions/sessions/s1.typing", "a") as f:
             fcntl.flock(f, fcntl.LOCK_EX); self.app(**self.answer()); time.sleep(0.8); self.assertEqual((self.got("prompt"), self.got("sent")), ("", ""))
         self.until(lambda: self.got("sent"))
-    def test_left_low_and_no_name_to_show_it_by(self):
-        self.begin(); self.claude_says(status="idle"); self.put("cut", "2"); self.put("nameless", "1"); self.app(**self.answer()); self.until(lambda: "the name" in (self.listed()["trouble"] or "")); self.assertEqual(self.got("sent"), "")
+    def test_left_low_and_it_cannot_be_shown(self):  # what can be done without is done
+        for cut in ("3", "2"):
+            with self.subTest(cut):
+                self.setUp(); self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.claude_says(status="idle"); self.put("cut", cut); self.put("nameless", "1"); self.app(**self.answer())
+                if cut == "3": self.until(lambda: self.got("sent"))
+                else: self.until(lambda: "not in the tab in front" in (self.listed()["trouble"] or "")); self.assertEqual(self.got("sent"), "")
+                self.assertEqual(self.got("attached"), ""); self.assertIn("hook view: Trouble: can't tell the name", self.got(".pocket-decisions/errors.log")); self.assertNotIn("hook wait", self.got(".pocket-decisions/errors.log"))
+    def test_shown_in_another_session(self):  # which is left at once, and nothing done there
+        self.begin(); self.claude_says(status="idle"); self.put("scrolled", "1"); self.put("astray", "1"); self.app(**self.answer()); self.until(lambda: self.got("left")); time.sleep(0.5)
+        self.assertEqual((self.got("sent"), self.got("scrolled"), self.got("attached").count("\n")), ("", "1", 1))
+    def test_who_has_it_open_cannot_be_told(self):
+        self.begin(); self.claude_says(status="idle"); self.put("fails", "list-clients"); self.app(**self.answer()); self.until(lambda: self.got("sent")); self.assertEqual(self.got("attached"), "")
+    def test_low_again_later(self):  # looked at again at once, once it was seen in between
+        self.begin(); self.claude_says(status="idle"); self.put("cut", "2"); self.app(**self.answer()); self.until(lambda: self.got("sent")); self.hook("prompt"); self.hook("stop"); self.until(lambda: self.got("left"))
+        self.put("cut", ""); self.put("rows", "20"); self.put("prompt", "half"); self.app(**dict(self.answer(), id="ans002")); time.sleep(0.6); self.put("prompt", ""); self.put("cut", "2"); self.put("rows", "8")
+        self.until(lambda: self.got("sent").count("\n") == 2)
     def test_why_it_waits(self):
         self.env["POCKET_DECISIONS_AGAIN"] = "0.3"; self.begin(); self.put("prompt", "half"); self.app(**self.answer())
         self.until(lambda: "something is written" in (self.listed()["trouble"] or "")); self.put("dialog", "1")
