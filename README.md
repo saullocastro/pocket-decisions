@@ -78,8 +78,8 @@ A new `version:` in `pubspec.yaml` on `main` is the release, with `lib/version.d
 
 ## Authors
 
-- **Claude** (Anthropic): design and implementation.
-- **Saullo Castro**: conceptualisation and requirements definition.
+- **Claude** (Anthropic): implementation.
+- **Saullo G. P. Castro**: conceptualisation and requirements definition.
 
 ## License
 

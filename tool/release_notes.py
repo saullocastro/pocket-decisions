@@ -20,7 +20,7 @@ FILES = """
 | `pocket-decisions-VERSION-unsigned.ipa` | **iPhone**: has to be signed first. Sideload it with AltStore or Sideloadly using a free Apple ID (7-day signing), or build with Xcode (see the [README](https://github.com/saullocastro/pocket-decisions)). |
 | `SHA256SUMS.txt` | Checksums of the files above. |
 
-Written by Claude (Anthropic). Conceptualisation and requirements by Saullo Castro.
+Implementation by Claude (Anthropic). Conceptualisation and requirements definition by Saullo G. P. Castro.
 """
 
 
