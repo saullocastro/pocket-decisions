@@ -189,7 +189,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                 // The dialog indents its own text by this much, but not these.
                 Padding(
                   padding: EdgeInsets.fromLTRB(24, 12, 24, 0),
-                  child: Text('Written by Claude (Anthropic). Conceptualisation and requirements by Saullo Castro.'),
+                  child: Text('Implementation by Claude (Anthropic). Conceptualisation and requirements definition by Saullo G. P. Castro.'),
                 ),
               ],
             ),

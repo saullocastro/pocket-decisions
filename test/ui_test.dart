@@ -399,12 +399,12 @@ void main() {
     final d = await start(t, fake);
     await tap(t, find.byTooltip('Settings'));
     await tap(t, find.text('About'));
-    expect(find.text('Written by Claude (Anthropic). Conceptualisation and requirements by Saullo Castro.'), findsOneWidget);
+    expect(find.text('Implementation by Claude (Anthropic). Conceptualisation and requirements definition by Saullo G. P. Castro.'), findsOneWidget);
     expect(find.textContaining('BSD 3-Clause'), findsOneWidget);
     expect(File('LICENSE').readAsStringSync(), startsWith('BSD 3-Clause'));
     expect(File('CITATION.cff').readAsStringSync(), contains('\nlicense: BSD-3-Clause\n'));
     double left(String text) => t.getTopLeft(find.textContaining(text)).dx;
-    expect(left('Written by Claude'), left('BSD 3-Clause'));
+    expect(left('Implementation by Claude'), left('BSD 3-Clause'));
     await end(t, d);
   });
 
