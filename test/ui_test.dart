@@ -299,9 +299,55 @@ void main() {
     await d.saveMachine(Machine(id: m.id, label: m.label, hostname: m.hostname, port: m.port, username: 'other'));
     expect(d.state(m.id).old, isTrue);
     await t.pumpAndSettle();
+    expect(find.textContaining('Lab server · as last known: '), findsWidgets);
     expect(find.textContaining('helper is not installed'), findsOneWidget);
     expect(hint, findsNothing);
     expect(find.textContaining('What is shown was fetched'), findsNothing);
+    await end(t, d);
+  });
+
+  testWidgets('what another address said is not dated after a restart either', (t) async {
+    final d = await start(t, fake);
+    final m = d.machines.first;
+    fake.error = LinkError('Lab server does not answer.');
+    await d.saveMachine(Machine(id: m.id, label: m.label, hostname: 'elsewhere', port: m.port, username: m.username));
+    await t.pumpAndSettle();
+    final again = Decisions(link: (_) => fake);
+    await again.load();
+    expect(again.state(m.id).overview, isNotNull);
+    expect(again.state(m.id).at, isNull);
+    // At its own address it is.
+    await d.saveMachine(m);
+    await t.pumpAndSettle();
+    final back = Decisions(link: (_) => fake);
+    await back.load();
+    expect(back.state(m.id).at, isNotNull);
+    again.dispose();
+    back.dispose();
+    await end(t, d);
+  });
+
+  testWidgets('that Claude stopped is only as far as is known of a machine that is away', (t) async {
+    fake.projects = [project('bridge', 'Bridge monitoring', more: {'session': stopped()})];
+    final d = await start(t, fake);
+    expect(find.text('Claude has stopped in 1 project.'), findsOneWidget);
+    fake.error = LinkError('Lab server does not answer.');
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.text('Claude has stopped in 1 project, as far as is known.'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('the lock fits a small phone with the largest letters', (t) async {
+    t.platformDispatcher.textScaleFactorTestValue = 3;
+    addTearDown(t.platformDispatcher.clearAllTestValues);
+    LockGate.debugAsk = () async => false;
+    final d = await start(t, fake, size: const Size(320, 480));
+    expect(t.takeException(), isNull);
+    LockGate.debugAsk = () async => true;
+    await t.ensureVisible(find.text('Unlock'));
+    await tap(t, find.text('Unlock'));
+    expect(find.text('Unlock'), findsNothing);
     await end(t, d);
   });
 

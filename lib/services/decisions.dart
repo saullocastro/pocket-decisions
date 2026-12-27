@@ -126,10 +126,12 @@ class Decisions extends ChangeNotifier {
     for (final m in machines) {
       final saved = await Store.overview(m.id);
       if (saved == null) continue;
-      state(m.id)
+      final s = state(m.id)
         ..overview = Overview((saved['overview'] as Map).cast())
         ..at = DateTime.tryParse('${saved['at']}')
         ..from = saved['from'] as String?;
+      // The address was changed, and the new one not reached since.
+      if (s.from != null && s.from != m.address) s.at = null;
     }
     loaded = true;
     _changed();

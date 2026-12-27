@@ -1,5 +1,5 @@
 /// The app's version, the same as in pubspec.yaml.
-const appVersion = '0.4.2';
+const appVersion = '0.4.3';
 
 /// The helper that belongs to this version: its RELEASE, and the SHA-256 of
 /// helper/pocket_decisions.py. A machine whose helper has an older RELEASE is
