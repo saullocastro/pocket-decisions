@@ -27,7 +27,13 @@ class MachineState {
   bool fresh = false;
 
   /// Whether [overview] may no longer be how things stand.
-  bool get old => overview == null || error != null || at == null || DateTime.now().difference(at!) > const Duration(minutes: 5);
+  bool get old {
+    final at = this.at;
+    if (overview == null || error != null || at == null) return true;
+    final age = DateTime.now().difference(at);
+    // From the future: the phone's clock was set back.
+    return age > const Duration(minutes: 5) || age < const Duration(minutes: -1);
+  }
 }
 
 /// Where a question stands for the author.
@@ -531,7 +537,9 @@ class Decisions extends ChangeNotifier {
       p.state = PendingState.waiting;
     }
     if (sent.isNotEmpty) await _saveOutbox();
-    state(m.id).error = null;
+    final s = state(m.id)..error = null;
+    // How things stood on what may be another computer says nothing of now.
+    if (s.from != null && s.from != m.address) s.at = null;
     _changed();
     unawaited(sync(m.id));
   }
@@ -645,7 +653,7 @@ class Decisions extends ChangeNotifier {
         ..error = null;
       // First this: without it, what was sent would seem to be gone, should
       // the app be closed now.
-      await Store.saveOverview(id, {'at': s.at!.toIso8601String(), 'from': s.from, 'overview': reply});
+      await Store.saveOverview(id, {'at': s.at!.toUtc().toIso8601String(), 'from': s.from, 'overview': reply});
       if (!machines.contains(m)) return; // the new address doesn't have them
       if (sent.isNotEmpty) {
         // The overview shows these now.

@@ -230,7 +230,7 @@ void main() {
       expect(text, startsWith('Lab server does not answer. It may be off, or out of reach from this network'));
       expect(text, isNot(contains('host:')));
     }
-    expect(said("Failed host lookup: 'lab.example.org'", 'No address associated with hostname', 7), startsWith('The address lab.example.org was not found.'));
+    expect(said("Failed host lookup: 'lab.example.org'", 'No address associated with hostname', 7), startsWith('The address lab.example.org was not found. Check its spelling'));
     expect(said('Connection refused', 'Connection refused', 111), allOf(startsWith('Lab server refused the connection.'), contains('port 2222')));
     for (final os in ['Network is unreachable', 'Network is down']) {
       expect(said('Connection failed', os, 101), startsWith('There is no way to Lab server from this phone now.'));
@@ -295,10 +295,13 @@ void main() {
       expect(hint, findsOneWidget);
     }
     // Another account, which never worked.
+    expect(find.textContaining('What is shown was fetched'), findsOneWidget);
     await d.saveMachine(Machine(id: m.id, label: m.label, hostname: m.hostname, port: m.port, username: 'other'));
+    expect(d.state(m.id).old, isTrue);
     await t.pumpAndSettle();
     expect(find.textContaining('helper is not installed'), findsOneWidget);
     expect(hint, findsNothing);
+    expect(find.textContaining('What is shown was fetched'), findsNothing);
     await end(t, d);
   });
 
@@ -316,6 +319,10 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Nothing waits for you, as far as is known.'), findsOneWidget);
     expect(find.textContaining('as it was 13 h ago: '), findsOneWidget);
+    s.at = DateTime.now().add(const Duration(hours: 5)); // the clock was set back
+    expect(s.old, isTrue);
+    // The same wherever the phone is now.
+    expect((await Store.overview('m1'))!['at'], endsWith('Z'));
     await end(t, d);
   });
 

@@ -135,11 +135,12 @@ class SshLink implements Link {
       throw switch (why) {
         SSHAuthFailError() || SocketException() || SSHHostkeyError() || LinkError() => _describe(why),
         TimeoutException() => LinkError('${machine.title} took the connection, but did not finish the login in time.'),
-        SSHHandshakeError() => LinkError(
+        // The latter: no way to encrypt that both know.
+        SSHHandshakeError() || SSHInternalError() => LinkError(
           'What answers at ${machine.title}, port ${machine.port}, does not speak SSH in a way this app knows.',
         ),
         SSHDisconnectError(:final message) when message.trim().isNotEmpty => LinkError(
-          '${machine.title} ended the connection before the login: ${message.trim()}',
+          '${machine.title} ended the connection before the login: ${_sentence(message)}',
         ),
         _ => LinkError(
           '${machine.title} was reached, but the connection ended before the login. It may be busy or starting up, '
@@ -147,6 +148,13 @@ class SshLink implements Link {
         ),
       }..before = true;
     }
+  }
+
+  /// The words of a server nobody has checked yet, kept short.
+  static String _sentence(String words) {
+    final s = words.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (s.length > 200) return '${s.substring(0, 200)}…';
+    return RegExp(r'[.!?…]$').hasMatch(s) ? s : '$s.';
   }
 
   LinkError _describe(Object e) => switch (e) {
