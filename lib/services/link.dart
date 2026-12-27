@@ -7,11 +7,15 @@ import 'package:dartssh2/dartssh2.dart';
 
 import '../models/machine.dart';
 import 'store.dart';
+import 'unreachable.dart';
 
 /// Something went wrong, in words for the author.
 class LinkError implements Exception {
   LinkError(this.message);
   final String message;
+
+  /// Whether it came up before the machine was asked anything.
+  bool before = false;
   @override
   String toString() => message;
 }
@@ -94,7 +98,7 @@ class SshLink implements Link {
       identities = SSHKeyPair.fromPem(await Store.key());
       known = SSHKnownHosts.parse(await Store.knownHosts());
     } catch (e) {
-      throw KeyUnreadable(e);
+      throw KeyUnreadable(e)..before = true;
     }
     try {
       final socket = await SSHSocket.connect(machine.hostname, machine.port, timeout: const Duration(seconds: 15));
@@ -126,15 +130,37 @@ class SshLink implements Link {
       return _client = made;
     } catch (e) {
       made?.close();
-      if (unknown != null) throw unknown!;
-      throw _describe(e);
+      if (unknown != null) throw unknown!..before = true;
+      final why = e is SSHAuthAbortError ? e.reason ?? e : e;
+      throw switch (why) {
+        SSHAuthFailError() || SocketException() || SSHHostkeyError() || LinkError() => _describe(why),
+        TimeoutException() => LinkError('${machine.title} took the connection, but did not finish the login in time.'),
+        // The latter: no way to encrypt that both know.
+        SSHHandshakeError() || SSHInternalError() => LinkError(
+          'What answers at ${machine.title}, port ${machine.port}, does not speak SSH in a way this app knows.',
+        ),
+        SSHDisconnectError(:final message) when message.trim().isNotEmpty => LinkError(
+          '${machine.title} ended the connection before the login: ${_sentence(message)}',
+        ),
+        _ => LinkError(
+          '${machine.title} was reached, but the connection ended before the login. It may be busy or starting up, '
+          'or its port ${machine.port} is not for SSH.',
+        ),
+      }..before = true;
     }
+  }
+
+  /// The words of a server nobody has checked yet, kept short.
+  static String _sentence(String words) {
+    final s = words.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (s.length > 200) return '${s.substring(0, 200)}…';
+    return RegExp(r'[.!?…]$').hasMatch(s) ? s : '$s.';
   }
 
   LinkError _describe(Object e) => switch (e) {
         LinkError() => e,
         SSHAuthFailError() => KeyRefused(machine),
-        SocketException() => LinkError('Could not reach ${machine.title} (${e.message}).'),
+        SocketException() => LinkError(unreachable(e, machine.title, machine.hostname, machine.port)),
         TimeoutException() => LinkError('${machine.title} did not answer in time.'),
         SSHHostkeyError() => LinkError('Could not log in to ${machine.title}.'),
         _ => LinkError('The connection to ${machine.title} was lost.'),

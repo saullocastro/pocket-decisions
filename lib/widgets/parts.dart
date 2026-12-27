@@ -95,12 +95,15 @@ class Notice extends StatelessWidget {
 
 /// What is wrong with a machine, and the way out.
 class MachineNotice extends StatelessWidget {
-  const MachineNotice(this.machine, {super.key, this.setup = true});
+  const MachineNotice(this.machine, {super.key, this.setup = true, this.old = true});
 
   final Machine machine;
 
   /// Whether to offer the setup screen.
   final bool setup;
+
+  /// Whether what was fetched before is shown beside it.
+  final bool old;
 
   @override
   Widget build(BuildContext context) {
@@ -109,7 +112,14 @@ class MachineNotice extends StatelessWidget {
     final e = s.error;
     if (e == null) return const SizedBox.shrink();
     return Notice(
-      text: s.at == null ? e.message : '${e.message} What is shown was fetched ${ago(s.at!)}.',
+      text: [
+        e.message,
+        // Both are kept in the home folder, which may be on another machine.
+        if (s.at != null && s.from == machine.address && (e is KeyRefused || e is NoHelper))
+          'It worked ${ago(s.at!)}. If nothing was changed since, there or on this phone, its home folder may be away for '
+              'the moment: try again later.',
+        if (s.at != null && old) 'What is shown was fetched ${ago(s.at!)}.',
+      ].join(' '),
       icon: Icons.cloud_off_outlined,
       error: true,
       actions: [

@@ -103,7 +103,7 @@ class _MessageScreenState extends State<MessageScreen> {
                   if (!can) HelperNotice(e.machine, always: true),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                    child: Text([e.machine.title, stateOf(p), ?sinceOf(p)].join(' · '), style: quiet),
+                    child: Text(placeOf(decisions, e), style: quiet),
                   ),
                   MessagesUnderWay(e),
                   if (p.message case final m?)

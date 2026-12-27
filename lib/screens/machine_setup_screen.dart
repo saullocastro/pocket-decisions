@@ -112,7 +112,7 @@ class _MachineSetupScreenState extends State<MachineSetupScreen> {
           ),
           Text('3. Check', style: text.titleMedium),
           const SizedBox(height: 8),
-          if (e != null && !s.busy) MachineNotice(m, setup: false),
+          if (e != null && !s.busy) MachineNotice(m, setup: false, old: false),
           if (works && !s.busy) Notice(text: 'It works. This phone reaches the helper on ${m.title}.', icon: Icons.check),
           const SizedBox(height: 8),
           Wrap(
