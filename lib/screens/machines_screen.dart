@@ -33,7 +33,7 @@ class MachinesScreen extends StatelessWidget {
                     title: Text(m.title),
                     subtitle: Text([
                       m.address,
-                      if (decisions.state(m.id) case final s when s.error == null && s.at != null) 'checked ${ago(s.at!)}',
+                      if (decisions.state(m.id) case final s when s.at != null && s.from == m.address) '${s.error == null ? 'checked' : 'last reached'} ${ago(s.at!)}',
                     ].join('\n')),
                     trailing: PopupMenuButton<VoidCallback>(
                       onSelected: (f) => f(),
@@ -46,7 +46,7 @@ class MachinesScreen extends StatelessWidget {
                     ),
                     onTap: () => open(BrowseScreen(machine: m)),
                   ),
-                  MachineNotice(m),
+                  MachineNotice(m, old: false),
                   HelperNotice(m),
                 ],
               ],

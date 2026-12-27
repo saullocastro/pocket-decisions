@@ -115,8 +115,9 @@ class MachineNotice extends StatelessWidget {
       text: [
         e.message,
         // Both are kept in the home folder, which may be on another machine.
-        if (s.at != null && (e is KeyRefused || e is NoHelper))
-          'It worked ${ago(s.at!)}: if nobody changed anything there, its home folder may be away for the moment. Try again later.',
+        if (s.at != null && s.from == machine.address && (e is KeyRefused || e is NoHelper))
+          'It worked ${ago(s.at!)}. If nothing was changed since, there or on this phone, its home folder may be away for '
+              'the moment: try again later.',
         if (s.at != null && old) 'What is shown was fetched ${ago(s.at!)}.',
       ].join(' '),
       icon: Icons.cloud_off_outlined,

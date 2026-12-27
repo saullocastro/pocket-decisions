@@ -13,6 +13,9 @@ import 'unreachable.dart';
 class LinkError implements Exception {
   LinkError(this.message);
   final String message;
+
+  /// Whether it came up before the machine was asked anything.
+  bool before = false;
   @override
   String toString() => message;
 }
@@ -95,7 +98,7 @@ class SshLink implements Link {
       identities = SSHKeyPair.fromPem(await Store.key());
       known = SSHKnownHosts.parse(await Store.knownHosts());
     } catch (e) {
-      throw KeyUnreadable(e);
+      throw KeyUnreadable(e)..before = true;
     }
     try {
       final socket = await SSHSocket.connect(machine.hostname, machine.port, timeout: const Duration(seconds: 15));
@@ -127,8 +130,22 @@ class SshLink implements Link {
       return _client = made;
     } catch (e) {
       made?.close();
-      if (unknown != null) throw unknown!;
-      throw _describe(e);
+      if (unknown != null) throw unknown!..before = true;
+      final why = e is SSHAuthAbortError ? e.reason ?? e : e;
+      throw switch (why) {
+        SSHAuthFailError() || SocketException() || SSHHostkeyError() || LinkError() => _describe(why),
+        TimeoutException() => LinkError('${machine.title} took the connection, but did not finish the login in time.'),
+        SSHHandshakeError() => LinkError(
+          'What answers at ${machine.title}, port ${machine.port}, does not speak SSH in a way this app knows.',
+        ),
+        SSHDisconnectError(:final message) when message.trim().isNotEmpty => LinkError(
+          '${machine.title} ended the connection before the login: ${message.trim()}',
+        ),
+        _ => LinkError(
+          '${machine.title} was reached, but the connection ended before the login. It may be busy or starting up, '
+          'or its port ${machine.port} is not for SSH.',
+        ),
+      }..before = true;
     }
   }
 

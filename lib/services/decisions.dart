@@ -17,11 +17,17 @@ class MachineState {
   /// When [overview] was fetched, or null for one kept from an earlier run
   /// of an older app.
   DateTime? at;
+
+  /// The address [overview] was fetched from, or null if that isn't known.
+  String? from;
   LinkError? error;
   bool busy = false;
 
   /// Whether [overview] was fetched since the app started.
   bool fresh = false;
+
+  /// Whether [overview] may no longer be how things stand.
+  bool get old => overview == null || error != null || at == null || DateTime.now().difference(at!) > const Duration(minutes: 5);
 }
 
 /// Where a question stands for the author.
@@ -116,7 +122,8 @@ class Decisions extends ChangeNotifier {
       if (saved == null) continue;
       state(m.id)
         ..overview = Overview((saved['overview'] as Map).cast())
-        ..at = DateTime.tryParse('${saved['at']}');
+        ..at = DateTime.tryParse('${saved['at']}')
+        ..from = saved['from'] as String?;
     }
     loaded = true;
     _changed();
@@ -490,7 +497,7 @@ class Decisions extends ChangeNotifier {
       // It may have been renewed all the same, and only the reply got lost.
       await sync(m.id);
       final s = state(m.id);
-      if (s.error != null && !replied) throw LinkError('It is not known whether the helper was renewed: ${e.message}');
+      if (s.error != null && !replied && !e.before) throw LinkError('It is not known whether the helper was renewed: ${e.message}');
       if (outdated && s.error == null && !(s.overview?.outdated ?? true)) return null;
       rethrow;
     } finally {
@@ -633,11 +640,12 @@ class Decisions extends ChangeNotifier {
       s
         ..overview = Overview(reply)
         ..at = DateTime.now()
+        ..from = m.address
         ..fresh = true
         ..error = null;
       // First this: without it, what was sent would seem to be gone, should
       // the app be closed now.
-      await Store.saveOverview(id, {'at': s.at!.toIso8601String(), 'overview': reply});
+      await Store.saveOverview(id, {'at': s.at!.toIso8601String(), 'from': s.from, 'overview': reply});
       if (!machines.contains(m)) return; // the new address doesn't have them
       if (sent.isNotEmpty) {
         // The overview shows these now.

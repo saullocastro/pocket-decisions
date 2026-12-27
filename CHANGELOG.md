@@ -4,10 +4,11 @@
 
 The helper stays the one of 0.4.1.
 
-- **Clearer when a machine can't be reached.** Instead of the system's words, the app says what is known and what may help: that a machine doesn't answer (it may be off, or need a VPN), that its address isn't found, that it refuses the connection, or that there is no way to it from this network.
-- What a session is doing is marked with its age while its machine is away: "as it was 13 h ago: Claude is working". Before, it looked current.
+- **Clearer when a machine can't be reached.** Instead of the system's words, the app says what is known and what may help: that a machine doesn't answer (it may be off, or need a VPN), that its address isn't found, that it refuses the connection, or that this phone has no way to it. A login that was never completed is no longer called a lost connection.
+- What a session is doing is marked with its age when it was not fetched in the last minutes: "as it was 13 h ago: Claude is working". Before, it looked current. "Nothing waits for you" then adds that this is only as far as is known.
+- What it takes for an answer to be sent is said when its machine can't be reached.
 - A machine that worked before and now refuses this phone's key, or lacks the helper, is no longer simply sent to the setup: its home folder may be away for the moment.
-- *Set up* no longer speaks of what is shown when nothing is.
+- *Set up* and the list of machines no longer speak of what is shown when nothing is.
 - About names the authors with what each of them did.
 
 ## 0.4.1 (2026-12-25)

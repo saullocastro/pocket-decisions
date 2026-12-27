@@ -11,7 +11,9 @@ import 'package:pocket_decisions/main.dart';
 import 'package:pocket_decisions/models/machine.dart';
 import 'package:pocket_decisions/models/overview.dart';
 import 'package:pocket_decisions/models/pending.dart';
+import 'package:pocket_decisions/screens/home_screen.dart';
 import 'package:pocket_decisions/screens/machine_setup_screen.dart';
+import 'package:pocket_decisions/screens/machines_screen.dart';
 import 'package:pocket_decisions/screens/project_screen.dart';
 import 'package:pocket_decisions/services/background.dart';
 import 'package:pocket_decisions/services/decisions.dart';
@@ -230,9 +232,13 @@ void main() {
     }
     expect(said("Failed host lookup: 'lab.example.org'", 'No address associated with hostname', 7), startsWith('The address lab.example.org was not found.'));
     expect(said('Connection refused', 'Connection refused', 111), allOf(startsWith('Lab server refused the connection.'), contains('port 2222')));
-    for (final os in ['Network is unreachable', 'No route to host', 'Host is down']) {
-      expect(said('Connection failed', os, 113), startsWith('There is no way to Lab server from this network now.'));
+    for (final os in ['Network is unreachable', 'Network is down']) {
+      expect(said('Connection failed', os, 101), startsWith('There is no way to Lab server from this phone now.'));
     }
+    for (final os in ['No route to host', 'Host is down', 'Host is unreachable']) {
+      expect(said('Connection failed', os, 113), startsWith('Lab server does not respond. It may be off or asleep'));
+    }
+    expect(said('Connection failed', 'Permission denied', 13), 'Could not reach Lab server (Permission denied).');
     expect(said('Something else'), 'Could not reach Lab server (Something else).');
   });
 
@@ -280,18 +286,73 @@ void main() {
   testWidgets('a machine that worked before is not simply sent to the setup', (t) async {
     final d = await start(t, fake);
     final m = d.machines.first;
+    final hint = find.textContaining('its home folder may be away for the moment');
     for (final (error, says) in [(KeyRefused(m), "doesn't accept this phone's key"), (NoHelper(m), 'helper is not installed')]) {
       fake.error = error;
       await d.syncAll();
       await t.pumpAndSettle();
       expect(find.textContaining(says), findsOneWidget);
-      expect(find.textContaining('its home folder may be away for the moment'), findsOneWidget);
+      expect(hint, findsOneWidget);
     }
-    d.state(m.id).at = null; // a new one
+    // Another account, which never worked.
+    await d.saveMachine(Machine(id: m.id, label: m.label, hostname: m.hostname, port: m.port, username: 'other'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('helper is not installed'), findsOneWidget);
+    expect(hint, findsNothing);
+    await end(t, d);
+  });
+
+  testWidgets('what was fetched long ago is old also before the machine was tried again', (t) async {
+    fake.projects = [project('bridge', 'Bridge monitoring')];
+    final d = await start(t, fake);
+    final s = d.state(d.machines.first.id);
+    s.at = DateTime.now().subtract(const Duration(minutes: 4));
+    d.notifyListeners();
+    await t.pumpAndSettle();
+    expect(find.text('Nothing waits for you.'), findsOneWidget);
+    expect(find.textContaining('as it was'), findsNothing);
+    s.at = DateTime.now().subtract(const Duration(hours: 13));
+    d.notifyListeners();
+    await t.pumpAndSettle();
+    expect(find.text('Nothing waits for you, as far as is known.'), findsOneWidget);
+    expect(find.textContaining('as it was 13 h ago: '), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('says what it takes for an answer to be sent', (t) async {
+    final d = await start(t, fake);
+    final m = d.machines.first;
+    fake.error = LinkError('Lab server does not answer.');
+    await openQuestion(t, title);
+    await tap(t, find.text('Agree'));
+    await tap(t, find.text('Send'));
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await t.pageBack();
+    await t.pumpAndSettle();
+    expect(find.textContaining('It is sent when the app is open and reaches the machine.'), findsOneWidget);
     fake.error = KeyRefused(m);
     await d.syncAll();
     await t.pumpAndSettle();
-    expect(find.textContaining('home folder'), findsNothing);
+    expect(find.textContaining('It is sent once what is said above is settled.'), findsOneWidget);
+    d.state(m.id).error = null; // under way
+    d.notifyListeners();
+    await t.pumpAndSettle();
+    expect(find.textContaining('Keep the app open until it is sent.'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('the list of machines says when each was reached, not what is shown', (t) async {
+    final d = await start(t, fake);
+    unawaited(Navigator.push(t.element(find.byType(HomeScreen)), MaterialPageRoute<void>(builder: (_) => const MachinesScreen())));
+    await t.pumpAndSettle();
+    expect(find.textContaining('checked just now'), findsOneWidget);
+    fake.error = LinkError('Lab server does not answer.');
+    d.state('m1').at = DateTime.now().subtract(const Duration(hours: 13));
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.textContaining('last reached 13 h ago'), findsOneWidget);
+    expect(find.text('Lab server does not answer.'), findsOneWidget);
     await end(t, d);
   });
 
@@ -305,7 +366,7 @@ void main() {
     await t.pumpAndSettle();
     await t.pageBack();
     await t.pumpAndSettle();
-    expect(find.textContaining('1 thing you sent is still only on this phone. The app sends it once it reaches the machine.'), findsOneWidget);
+    expect(find.textContaining('1 thing you sent is still only on this phone. It is sent when the app is open and reaches the machine.'), findsOneWidget);
     expect(find.text('Not sent yet'), findsOneWidget);
     await tap(t, find.text('Bridge monitoring'));
     expect(find.textContaining('Saved on the phone, to be sent'), findsOneWidget);
@@ -1675,6 +1736,15 @@ void main() {
       await t.pumpAndSettle();
       await tap(t, find.text('Change and renew'));
       expect(find.textContaining('changed just now'), findsOneWidget);
+      await end(t, d);
+    });
+
+    testWidgets('was not renewed if the machine was not even reached', (t) async {
+      final d = await start(t, fake);
+      fake.error = LinkError('Lab server does not answer.')..before = true;
+      await expectLater(d.renew(d.machines.first), throwsA(isA<LinkError>().having((e) => e.message, 'message', 'Lab server does not answer.')));
+      fake.error = LinkError('Lab server did not answer in time.');
+      await expectLater(d.renew(d.machines.first), throwsA(isA<LinkError>().having((e) => e.message, 'message', startsWith('It is not known'))));
       await end(t, d);
     });
 

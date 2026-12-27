@@ -7,6 +7,7 @@ import '../models/overview.dart';
 import '../models/pending.dart';
 import '../services/background.dart';
 import '../services/decisions.dart';
+import '../services/link.dart';
 import '../services/notices.dart';
 import '../services/store.dart';
 import '../widgets/empty_state.dart';
@@ -145,6 +146,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (machine != null && mounted) _open(BrowseScreen(machine: machine));
   }
 
+  /// What it takes for [left] to be sent.
+  String _untilSent(List<Pending> left) {
+    final one = left.length == 1;
+    final errors = [for (final p in left) DecisionsScope.read(context).state(p.machine).error];
+    if (errors.contains(null)) return 'Keep the app open until ${one ? 'it is' : 'they are'} sent.';
+    return errors.any((e) => e is KeyRefused || e is NoHelper || e is UnknownHost || e is KeyUnreadable)
+        ? '${one ? 'It is' : 'They are'} sent once what is said above is settled.'
+        : '${one ? 'It is' : 'They are'} sent when the app is open and reaches the machine.';
+  }
+
   @override
   Widget build(BuildContext context) {
     final decisions = DecisionsScope.of(context);
@@ -214,7 +225,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             : waiting.isEmpty
                             ? projects.any((e) => e.project.status == FileStatus.problems)
                                   ? 'Nothing waits for you in the files that can be read.'
-                                  : decisions.machines.any((m) => decisions.state(m.id).error != null)
+                                  : decisions.machines.any((m) => decisions.state(m.id).old)
                                   ? 'Nothing waits for you, as far as is known.'
                                   : 'Nothing waits for you.'
                             : '${count(waiting.length, 'question waits', 'questions wait')} for you'
@@ -229,7 +240,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       icon: Icons.outbox_outlined,
                       text:
                           '${count(left.length, 'thing', 'things')} you sent ${left.length == 1 ? 'is' : 'are'} still only on this phone. '
-                          '${left.map((p) => p.reason).nonNulls.firstOrNull ?? (left.any((p) => decisions.state(p.machine).error != null) ? 'The app sends ${left.length == 1 ? 'it' : 'them'} once it reaches the machine.' : 'Keep the app open until ${left.length == 1 ? 'it is' : 'they are'} sent.')}',
+                          '${left.map((p) => p.reason).nonNulls.firstOrNull ?? _untilSent(left)}',
                     ),
                   for (final p in decisions.lost) _Lost(p),
                   for (final e in projects) _ProjectCard(e, onTap: () => _open(ProjectScreen.of(e))),
