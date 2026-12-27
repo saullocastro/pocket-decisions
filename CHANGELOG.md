@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.2 (2026-12-27)
+
+The helper stays the one of 0.4.1.
+
+- **Clearer when a machine can't be reached.** Instead of the system's words, the app says what is known and what may help: that a machine doesn't answer (it may be off, or need a VPN), that its address isn't found, that it refuses the connection, or that there is no way to it from this network.
+- What a session is doing is marked with its age while its machine is away: "as it was 13 h ago: Claude is working". Before, it looked current.
+- A machine that worked before and now refuses this phone's key, or lacks the helper, is no longer simply sent to the setup: its home folder may be away for the moment.
+- *Set up* no longer speaks of what is shown when nothing is.
+- About names the authors with what each of them did.
+
 ## 0.4.1 (2026-12-25)
 
 After installing it, the app offers to renew the helper on each machine: tap *Renew*. Sessions may stay open.

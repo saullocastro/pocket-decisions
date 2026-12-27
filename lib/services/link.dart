@@ -7,6 +7,7 @@ import 'package:dartssh2/dartssh2.dart';
 
 import '../models/machine.dart';
 import 'store.dart';
+import 'unreachable.dart';
 
 /// Something went wrong, in words for the author.
 class LinkError implements Exception {
@@ -134,7 +135,7 @@ class SshLink implements Link {
   LinkError _describe(Object e) => switch (e) {
         LinkError() => e,
         SSHAuthFailError() => KeyRefused(machine),
-        SocketException() => LinkError('Could not reach ${machine.title} (${e.message}).'),
+        SocketException() => LinkError(unreachable(e, machine.title, machine.hostname, machine.port)),
         TimeoutException() => LinkError('${machine.title} did not answer in time.'),
         SSHHostkeyError() => LinkError('Could not log in to ${machine.title}.'),
         _ => LinkError('The connection to ${machine.title} was lost.'),

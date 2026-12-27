@@ -25,6 +25,14 @@ String stateOf(Project p) {
 /// For how long it has been so, if that matters to the author.
 String? sinceOf(Project p) => p.silent || !p.stopped || p.session?.since == null ? null : ago(p.session!.since!);
 
+/// The machine of a project and what its session is doing: as it was, if the
+/// machine can't be reached now.
+String placeOf(Decisions decisions, Entry e) {
+  final s = decisions.state(e.machine.id);
+  final before = s.error != null && s.at != null ? 'as it was ${ago(s.at!)}: ' : '';
+  return [e.machine.title, '$before${stateOf(e.project)}', ?sinceOf(e.project)].join(' · ');
+}
+
 /// Where the project's Claude session runs.
 Future<void> showPlace(BuildContext context, Entry e) {
   final p = e.project, s = p.session;
@@ -48,7 +56,7 @@ Future<void> showPlace(BuildContext context, Entry e) {
       child: ListView(
         shrinkWrap: true,
         children: [
-          ListTile(title: Text(DecisionsScope.read(context).nameOf(e), style: Theme.of(context).textTheme.titleLarge), subtitle: Text(stateOf(p))),
+          ListTile(title: Text(DecisionsScope.read(context).nameOf(e), style: Theme.of(context).textTheme.titleLarge), subtitle: Text(placeOf(DecisionsScope.read(context), e))),
           row(Icons.dns_outlined, 'Machine', e.machine.address),
           if (s?.host != null && s!.host != e.machine.hostname) row(Icons.computer, 'Its own name', s.host),
           row(Icons.folder_outlined, 'Folder', s?.dir ?? p.folder),
@@ -136,7 +144,7 @@ class ProjectScreen extends StatelessWidget {
                   if (p.now != null) Text(p.now!),
                   const SizedBox(height: 4),
                   Text(
-                    [e.machine.title, stateOf(p), ?sinceOf(p), if (p.changed != null) 'file changed ${ago(p.changed!)}'].join(' · '),
+                    [placeOf(decisions, e), if (p.changed != null) 'file changed ${ago(p.changed!)}'].join(' · '),
                     style: theme.textTheme.bodySmall?.copyWith(color: theme.colorScheme.onSurfaceVariant),
                   ),
                 ],

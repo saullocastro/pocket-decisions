@@ -214,6 +214,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             : waiting.isEmpty
                             ? projects.any((e) => e.project.status == FileStatus.problems)
                                   ? 'Nothing waits for you in the files that can be read.'
+                                  : decisions.machines.any((m) => decisions.state(m.id).error != null)
+                                  ? 'Nothing waits for you, as far as is known.'
                                   : 'Nothing waits for you.'
                             : '${count(waiting.length, 'question waits', 'questions wait')} for you'
                                   '${blocking == 0 ? '.' : ', $blocking blocking.'}'
@@ -227,7 +229,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       icon: Icons.outbox_outlined,
                       text:
                           '${count(left.length, 'thing', 'things')} you sent ${left.length == 1 ? 'is' : 'are'} still only on this phone. '
-                          '${left.map((p) => p.reason).nonNulls.firstOrNull ?? 'Keep the app open until ${left.length == 1 ? 'it is' : 'they are'} sent.'}',
+                          '${left.map((p) => p.reason).nonNulls.firstOrNull ?? (left.any((p) => decisions.state(p.machine).error != null) ? 'The app sends ${left.length == 1 ? 'it' : 'them'} once it reaches the machine.' : 'Keep the app open until ${left.length == 1 ? 'it is' : 'they are'} sent.')}',
                     ),
                   for (final p in decisions.lost) _Lost(p),
                   for (final e in projects) _ProjectCard(e, onTap: () => _open(ProjectScreen.of(e))),
@@ -345,7 +347,7 @@ class _ProjectCard extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 8),
-                    Text([entry.machine.title, stateOf(p), ?sinceOf(p)].join(' · '), style: quiet),
+                    Text(placeOf(decisions, entry), style: quiet),
                   ],
                 ),
               ),

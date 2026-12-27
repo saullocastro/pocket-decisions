@@ -11,12 +11,15 @@ import 'package:pocket_decisions/main.dart';
 import 'package:pocket_decisions/models/machine.dart';
 import 'package:pocket_decisions/models/overview.dart';
 import 'package:pocket_decisions/models/pending.dart';
+import 'package:pocket_decisions/screens/machine_setup_screen.dart';
+import 'package:pocket_decisions/screens/project_screen.dart';
 import 'package:pocket_decisions/services/background.dart';
 import 'package:pocket_decisions/services/decisions.dart';
 import 'package:pocket_decisions/services/keys.dart';
 import 'package:pocket_decisions/services/link.dart';
 import 'package:pocket_decisions/services/notices.dart';
 import 'package:pocket_decisions/services/store.dart';
+import 'package:pocket_decisions/services/unreachable.dart';
 import 'package:pocket_decisions/version.dart';
 import 'package:pocket_decisions/widgets/lock_gate.dart';
 import 'package:pocket_decisions/widgets/prose.dart';
@@ -213,6 +216,85 @@ void main() {
     await end(t, d);
   });
 
+  test('says why a machine cannot be reached, and no more than is known', () {
+    String said(String message, [String? os, int code = 0]) =>
+        unreachable(SocketException(message, osError: os == null ? null : OSError(os, code)), 'Lab server', 'lab.example.org', 2222);
+    // As Dart and the system put them, on Linux, Android and iPhone.
+    for (final text in [
+      said('Connection timed out, host: lab.example.org, port: 2222'),
+      said('Connection timed out', 'Connection timed out', 110),
+      said('Connection failed', 'Operation timed out', 60),
+    ]) {
+      expect(text, startsWith('Lab server does not answer. It may be off, or out of reach from this network'));
+      expect(text, isNot(contains('host:')));
+    }
+    expect(said("Failed host lookup: 'lab.example.org'", 'No address associated with hostname', 7), startsWith('The address lab.example.org was not found.'));
+    expect(said('Connection refused', 'Connection refused', 111), allOf(startsWith('Lab server refused the connection.'), contains('port 2222')));
+    for (final os in ['Network is unreachable', 'No route to host', 'Host is down']) {
+      expect(said('Connection failed', os, 113), startsWith('There is no way to Lab server from this network now.'));
+    }
+    expect(said('Something else'), 'Could not reach Lab server (Something else).');
+  });
+
+  testWidgets('what was fetched before is shown as old while the machine is away', (t) async {
+    final d = await start(t, fake);
+    final m = d.machines.first;
+    expect(find.textContaining('as it was'), findsNothing);
+    expect(find.textContaining('What is shown'), findsNothing);
+    fake.error = LinkError('Lab server does not answer.');
+    d.state(m.id).at = DateTime.now().subtract(const Duration(hours: 13));
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.text('Lab server does not answer. What is shown was fetched 13 h ago.'), findsOneWidget);
+    expect(find.textContaining('Lab server · as it was 13 h ago: '), findsWidgets);
+    await tap(t, find.text('Bridge monitoring'));
+    expect(find.textContaining('Lab server · as it was 13 h ago: '), findsOneWidget);
+    await tap(t, find.text('Write to Claude'));
+    expect(find.textContaining('Lab server · as it was 13 h ago: '), findsOneWidget);
+    await t.pageBack();
+    await t.pumpAndSettle();
+    await tap(t, find.byTooltip('Where it runs'));
+    expect(find.textContaining('Lab server · as it was 13 h ago: '), findsNWidgets(2));
+    Navigator.pop(t.element(find.text('Machine')));
+    await t.pumpAndSettle();
+    // Nothing fetched is shown on the setup page.
+    unawaited(Navigator.push(t.element(find.byType(ProjectScreen)), MaterialPageRoute<void>(builder: (_) => MachineSetupScreen(machine: m))));
+    await t.pumpAndSettle();
+    await t.scrollUntilVisible(find.text('Check the connection'), 200, scrollable: find.byType(Scrollable).last);
+    expect(find.text('Lab server does not answer.'), findsOneWidget);
+    expect(find.textContaining('What is shown'), findsNothing);
+    await end(t, d);
+  });
+
+  testWidgets('that nothing waits is only known of machines that answer', (t) async {
+    fake.projects = [project('bridge', 'Bridge monitoring')];
+    final d = await start(t, fake);
+    expect(find.text('Nothing waits for you.'), findsOneWidget);
+    fake.error = LinkError('Lab server does not answer.');
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.text('Nothing waits for you, as far as is known.'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('a machine that worked before is not simply sent to the setup', (t) async {
+    final d = await start(t, fake);
+    final m = d.machines.first;
+    for (final (error, says) in [(KeyRefused(m), "doesn't accept this phone's key"), (NoHelper(m), 'helper is not installed')]) {
+      fake.error = error;
+      await d.syncAll();
+      await t.pumpAndSettle();
+      expect(find.textContaining(says), findsOneWidget);
+      expect(find.textContaining('its home folder may be away for the moment'), findsOneWidget);
+    }
+    d.state(m.id).at = null; // a new one
+    fake.error = KeyRefused(m);
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.textContaining('home folder'), findsNothing);
+    await end(t, d);
+  });
+
   testWidgets('without a connection the last questions stay, and an answer waits', (t) async {
     final d = await start(t, fake);
     fake.error = LinkError('Could not reach Lab server.');
@@ -223,7 +305,7 @@ void main() {
     await t.pumpAndSettle();
     await t.pageBack();
     await t.pumpAndSettle();
-    expect(find.textContaining('1 thing you sent is still only on this phone'), findsOneWidget);
+    expect(find.textContaining('1 thing you sent is still only on this phone. The app sends it once it reaches the machine.'), findsOneWidget);
     expect(find.text('Not sent yet'), findsOneWidget);
     await tap(t, find.text('Bridge monitoring'));
     expect(find.textContaining('Saved on the phone, to be sent'), findsOneWidget);
