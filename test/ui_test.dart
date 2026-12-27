@@ -327,6 +327,19 @@ void main() {
     await end(t, d);
   });
 
+  testWidgets('nor is what an older version saved, which kept no address', (t) async {
+    final d = await start(t, fake);
+    final m = d.machines.first;
+    fake.error = LinkError('Lab server does not answer.');
+    d.state(m.id).from = null;
+    await d.saveMachine(Machine(id: m.id, label: 'Lab', hostname: m.hostname, port: m.port, username: m.username));
+    expect(d.state(m.id).at, isNotNull, reason: 'only its name changed');
+    d.state(m.id).from = null;
+    await d.saveMachine(Machine(id: m.id, label: m.label, hostname: 'elsewhere', port: m.port, username: m.username));
+    expect(d.state(m.id).at, isNull);
+    await end(t, d);
+  });
+
   testWidgets('that Claude stopped is only as far as is known of a machine that is away', (t) async {
     fake.projects = [project('bridge', 'Bridge monitoring', more: {'session': stopped()})];
     final d = await start(t, fake);
@@ -336,16 +349,28 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('Claude has stopped in 1 project, as far as is known.'), findsOneWidget);
     await end(t, d);
+
+    fake.error = null;
+    fake.projects = [project('bridge', 'Bridge monitoring', questions: [question('Q1', 'Which?')], more: {'session': stopped()})];
+    final both = await start(t, fake);
+    fake.error = LinkError('Lab server does not answer.');
+    await both.syncAll();
+    await t.pumpAndSettle();
+    expect(find.textContaining('1 question waits for you'), findsOneWidget);
+    expect(find.textContaining('Claude has stopped in 1 project, as far as is known.'), findsOneWidget);
+    await end(t, both);
   });
 
   testWidgets('the lock fits a small phone with the largest letters', (t) async {
     t.platformDispatcher.textScaleFactorTestValue = 3;
     addTearDown(t.platformDispatcher.clearAllTestValues);
-    LockGate.debugAsk = () async => false;
+    LockGate.debugAsk = () async => throw 'an error with a rather long explanation';
     final d = await start(t, fake, size: const Size(320, 480));
     expect(t.takeException(), isNull);
+    expect(find.textContaining('rather long explanation'), findsOneWidget);
+    // In sight, with nothing to scroll first.
+    expect(t.getRect(find.byType(FilledButton)).bottom, lessThanOrEqualTo(480));
     LockGate.debugAsk = () async => true;
-    await t.ensureVisible(find.text('Unlock'));
     await tap(t, find.text('Unlock'));
     expect(find.text('Unlock'), findsNothing);
     await end(t, d);

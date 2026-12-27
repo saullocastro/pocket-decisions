@@ -231,7 +231,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                   : 'Nothing waits for you.'
                             : '${count(waiting.length, 'question waits', 'questions wait')} for you'
                                   '${blocking == 0 ? '.' : ', $blocking blocking.'}'
-                                  '${stopped == 0 ? '' : ' Claude has stopped in ${count(stopped, 'project')}.'}',
+                                  '${stopped == 0 ? '' : ' Claude has stopped in ${count(stopped, 'project')}${unsure ? ', as far as is known' : ''}.'}',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),

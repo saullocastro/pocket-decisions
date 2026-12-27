@@ -528,7 +528,8 @@ class Decisions extends ChangeNotifier {
 
   Future<void> saveMachine(Machine m) async {
     _mustBeLoaded();
-    final known = machines.any((o) => o.id == m.id);
+    final before = machines.where((o) => o.id == m.id).firstOrNull;
+    final known = before != null;
     final next = [for (final o in machines) o.id == m.id ? m : o, if (!known) m];
     await Store.saveMachines(next);
     machines = next;
@@ -541,6 +542,8 @@ class Decisions extends ChangeNotifier {
     if (sent.isNotEmpty) await _saveOutbox();
     final s = state(m.id)..error = null;
     // How things stood on what may be another computer says nothing of now.
+    // (Older versions didn't save from which address that was.)
+    s.from ??= before?.address;
     if (s.from != null && s.from != m.address) s.at = null;
     _changed();
     unawaited(sync(m.id));

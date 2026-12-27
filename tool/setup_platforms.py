@@ -29,13 +29,15 @@ def main() -> None:
     # those in pubspec.lock, which are the ones that were tested.
     lock = ROOT / "pubspec.lock"
     versions = lock.read_bytes()
-    subprocess.run(
-        [flutter, "create", ".", "--project-name", "pocket_decisions", "--org", ORG,
-         "--platforms", "android,ios"],
-        cwd=ROOT,
-        check=True,
-    )
-    lock.write_bytes(versions)
+    try:
+        subprocess.run(
+            [flutter, "create", ".", "--project-name", "pocket_decisions", "--org", ORG,
+             "--platforms", "android,ios"],
+            cwd=ROOT,
+            check=True,
+        )
+    finally:
+        lock.write_bytes(versions)
     if not ours:
         sample.unlink(missing_ok=True)
 

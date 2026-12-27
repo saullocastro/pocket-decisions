@@ -185,24 +185,31 @@ class _LockGateState extends State<LockGate> with WidgetsBindingObserver {
               color: theme.colorScheme.surface,
               child: SafeArea(
                 child: Center(
-                  // With large letters it can be higher than a small screen.
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.symmetric(vertical: 16),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.lock_outline, size: 56, color: theme.colorScheme.primary),
-                        const SizedBox(height: 16),
-                        Text('Pocket Decisions', style: theme.textTheme.titleLarge, textAlign: TextAlign.center),
-                        if (_message != null)
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(32, 12, 32, 0),
-                            child: Text(_message!, textAlign: TextAlign.center),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // With large letters it can be higher than a small
+                      // screen; the button stays in sight.
+                      Flexible(
+                        child: SingleChildScrollView(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.lock_outline, size: 56, color: theme.colorScheme.primary),
+                              const SizedBox(height: 16),
+                              Text('Pocket Decisions', style: theme.textTheme.titleLarge, textAlign: TextAlign.center),
+                              if (_message != null)
+                                Padding(
+                                  padding: const EdgeInsets.fromLTRB(32, 12, 32, 0),
+                                  child: Text(_message!, textAlign: TextAlign.center),
+                                ),
+                            ],
                           ),
-                        const SizedBox(height: 24),
-                        FilledButton(onPressed: _ask, child: const Text('Unlock')),
-                      ],
-                    ),
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      FilledButton(onPressed: _ask, child: const Text('Unlock')),
+                    ],
                   ),
                 ),
               ),
