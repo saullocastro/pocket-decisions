@@ -134,6 +134,9 @@ def main():
         time.sleep(3)
         shell("kill -9 " + running())  # as when Android needs the memory
         until("the app is closed", lambda: not running())
+        # Until Android has tidied up after it: a check asked for in the same
+        # moment was accepted once, but never started.
+        time.sleep(5)
         ask(first, second)
         check_now()
         said = until("it notifies of the new question", notice, 90)
