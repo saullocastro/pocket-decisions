@@ -26,3 +26,4 @@ build/
 key.properties
 
 __pycache__/
+.metadata

@@ -25,12 +25,17 @@ def main() -> None:
     # alone. Its sample test is for its sample app.
     sample = ROOT / "test/widget_test.dart"
     ours = sample.exists()
+    # But it takes the newest library versions that pubspec.yaml allows: keep
+    # those in pubspec.lock, which are the ones that were tested.
+    lock = ROOT / "pubspec.lock"
+    versions = lock.read_bytes()
     subprocess.run(
         [flutter, "create", ".", "--project-name", "pocket_decisions", "--org", ORG,
          "--platforms", "android,ios"],
         cwd=ROOT,
         check=True,
     )
+    lock.write_bytes(versions)
     if not ours:
         sample.unlink(missing_ok=True)
 

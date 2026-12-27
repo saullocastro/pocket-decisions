@@ -89,7 +89,7 @@ jobs:
           cache: true
       - name: Create platform folders
         run: python3 tool/setup_platforms.py
-      - run: flutter pub get
+      - run: flutter pub get --enforce-lockfile && git diff --exit-code pubspec.lock
       - run: flutter analyze --no-fatal-infos --no-fatal-warnings
       - name: SSH test server (asyncssh)
         run: |
@@ -162,7 +162,7 @@ jobs:
           cache: true
       - name: Create platform folders
         run: python3 tool/setup_platforms.py
-      - run: flutter pub get
+      - run: flutter pub get --enforce-lockfile && git diff --exit-code pubspec.lock
       - name: Build (unsigned)
         run: flutter build ios --release --no-codesign
       - name: Package unsigned IPA
