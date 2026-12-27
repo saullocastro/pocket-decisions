@@ -126,10 +126,12 @@ class Decisions extends ChangeNotifier {
     for (final m in machines) {
       final saved = await Store.overview(m.id);
       if (saved == null) continue;
-      state(m.id)
+      final s = state(m.id)
         ..overview = Overview((saved['overview'] as Map).cast())
         ..at = DateTime.tryParse('${saved['at']}')
         ..from = saved['from'] as String?;
+      // The address was changed, and the new one not reached since.
+      if (s.from != null && s.from != m.address) s.at = null;
     }
     loaded = true;
     _changed();
@@ -526,7 +528,8 @@ class Decisions extends ChangeNotifier {
 
   Future<void> saveMachine(Machine m) async {
     _mustBeLoaded();
-    final known = machines.any((o) => o.id == m.id);
+    final before = machines.where((o) => o.id == m.id).firstOrNull;
+    final known = before != null;
     final next = [for (final o in machines) o.id == m.id ? m : o, if (!known) m];
     await Store.saveMachines(next);
     machines = next;
@@ -539,6 +542,8 @@ class Decisions extends ChangeNotifier {
     if (sent.isNotEmpty) await _saveOutbox();
     final s = state(m.id)..error = null;
     // How things stood on what may be another computer says nothing of now.
+    // (Older versions didn't save from which address that was.)
+    s.from ??= before?.address;
     if (s.from != null && s.from != m.address) s.at = null;
     _changed();
     unawaited(sync(m.id));

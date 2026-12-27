@@ -163,6 +163,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final waiting = [for (final e in projects) ...decisions.waiting(e)];
     final blocking = waiting.where((q) => q.needed == Needed.blocking).length;
     final stopped = projects.where(decisions.yourTurn).length;
+    final unsure = decisions.machines.any((m) => decisions.state(m.id).old);
     return Scaffold(
       appBar: AppBar(
         title: const Text('Pocket Decisions'),
@@ -221,16 +222,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
                       child: Text(
                         waiting.isEmpty && stopped > 0
-                            ? 'Claude has stopped in ${count(stopped, 'project')}.'
+                            ? 'Claude has stopped in ${count(stopped, 'project')}${unsure ? ', as far as is known' : ''}.'
                             : waiting.isEmpty
                             ? projects.any((e) => e.project.status == FileStatus.problems)
                                   ? 'Nothing waits for you in the files that can be read.'
-                                  : decisions.machines.any((m) => decisions.state(m.id).old)
+                                  : unsure
                                   ? 'Nothing waits for you, as far as is known.'
                                   : 'Nothing waits for you.'
                             : '${count(waiting.length, 'question waits', 'questions wait')} for you'
                                   '${blocking == 0 ? '.' : ', $blocking blocking.'}'
-                                  '${stopped == 0 ? '' : ' Claude has stopped in ${count(stopped, 'project')}.'}',
+                                  '${stopped == 0 ? '' : ' Claude has stopped in ${count(stopped, 'project')}${unsure ? ', as far as is known' : ''}.'}',
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                     ),

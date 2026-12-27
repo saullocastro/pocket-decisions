@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.3 (2026-12-27)
+
+The helper stays the one of 0.4.1.
+
+- **Releases are built with the library versions of `pubspec.lock`.** The setup script replaced them with the newest ones allowed, so a build could have others than the source names. Now the script keeps them, and GitHub's builds stop if they changed. The versions named are brought up to date.
+- After a machine's address was changed and until the new one is reached, what its sessions were doing is marked "as last known". Before, it looked current, and after a restart it had the date of the old address.
+- "Claude has stopped in 1 project" adds that this is only as far as is known, while a machine can't be reached.
+- The lock screen fits a small phone with the largest letters.
+
 ## 0.4.2 (2026-12-27)
 
 The helper stays the one of 0.4.1.

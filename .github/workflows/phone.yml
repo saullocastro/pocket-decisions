@@ -46,7 +46,8 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - name: Build
         run: |
-          flutter pub get
+          flutter pub get --enforce-lockfile
+          git diff --exit-code pubspec.lock
           flutter build apk --release --target-platform android-x64 -t tool/phone_check.dart
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet asyncssh==2.25.0 pillow

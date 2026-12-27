@@ -29,7 +29,11 @@ String? sinceOf(Project p) => p.silent || !p.stopped || p.session?.since == null
 /// machine was not reached lately.
 String placeOf(Decisions decisions, Entry e) {
   final s = decisions.state(e.machine.id);
-  final before = s.old && s.at != null ? 'as it was ${ago(s.at!)}: ' : '';
+  final before = !s.old
+      ? ''
+      : s.at == null
+      ? 'as last known: '
+      : 'as it was ${ago(s.at!)}: ';
   return [e.machine.title, '$before${stateOf(e.project)}', ?sinceOf(e.project)].join(' · ');
 }
 
