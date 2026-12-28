@@ -69,6 +69,17 @@ class Decisions extends ChangeNotifier {
   final Map<String, Future<void>> _running = {};
   final Map<String, ({Link link, DateTime since})> _links = {};
   final Set<String> _again = {};
+
+  /// The connections kept for the next time, while the app is on screen.
+  final Map<String, Link> _kept = {};
+  bool _keeps = false;
+
+  /// The machines that refused this phone's key, and how often since it last
+  /// worked. Kept on the phone: the checks in the background go by it too.
+  Map<String, Refusal> _refused = {};
+
+  /// The same for those that failed in another way.
+  final Map<String, ({int times, DateTime until})> _failed = {};
   List<Machine> machines = [];
   List<Pending> outbox = [];
   Map<String, Draft> _drafts = {};
@@ -91,6 +102,7 @@ class Decisions extends ChangeNotifier {
     _draftTimer?.cancel();
     _late?.cancel();
     _looks.values.expand((t) => t).forEach((t) => t.cancel());
+    keepConnections(false);
     super.dispose();
   }
 
@@ -109,13 +121,14 @@ class Decisions extends ChangeNotifier {
 
   Future<void> load() async {
     // All or nothing: saving what was read halfway would lose the rest.
-    final (m, o, d, n, a, b) = (
+    final (m, o, d, n, a, b, r) = (
       await Store.machines(),
       await Store.outbox(),
       await Store.drafts(),
       await Store.names(),
       await Store.aside(),
       await Store.takenBack(),
+      await Store.refused(),
     );
     machines = m;
     outbox = o;
@@ -123,7 +136,9 @@ class Decisions extends ChangeNotifier {
     _names = n;
     _aside = a;
     _back = b;
+    _refused = r;
     for (final m in machines) {
+      if (_refused.containsKey(m.id)) state(m.id).error = KeyRefused(m);
       final saved = await Store.overview(m.id);
       if (saved == null) continue;
       final s = state(m.id)
@@ -335,7 +350,8 @@ class Decisions extends ChangeNotifier {
     _changed();
     _late?.cancel();
     if (!_disposed) _late = Timer(_soon, _changed);
-    unawaited(sync(p.machine));
+    _failed.remove(p.machine);
+    unawaited(_look(p.machine));
   }
 
   /// Takes something that hasn't arrived out of the outbox.
@@ -497,7 +513,7 @@ class Decisions extends ChangeNotifier {
       if (reply['result'] != 'renewed') throw LinkError('Not renewed. ${m.title}: ${reply['error'] ?? 'no proper answer'}.');
       // Others may share the home folder, and with it the helper.
       for (final o in machines) {
-        if (o.id != m.id) unawaited(sync(o.id));
+        if (o.id != m.id) unawaited(_look(o.id));
       }
       await sync(m.id);
       return null;
@@ -534,6 +550,9 @@ class Decisions extends ChangeNotifier {
     await Store.saveMachines(next);
     machines = next;
     _links[m.id]?.link.close(); // to its old address
+    _kept.remove(m.id)?.close();
+    _failed.remove(m.id);
+    await _forgive(m.id);
     // It may be another computer now, which doesn't have these.
     final sent = outbox.where((p) => p.machine == m.id && p.state == PendingState.sent).toList();
     for (final p in sent) {
@@ -555,6 +574,9 @@ class Decisions extends ChangeNotifier {
     await Store.saveMachines(next);
     machines = next;
     _links[m.id]?.link.close();
+    _kept.remove(m.id)?.close();
+    _failed.remove(m.id);
+    await _forgive(m.id);
     outbox = [...outbox.where((p) => p.machine != m.id)];
     _drafts.removeWhere((k, _) => k.startsWith('${m.id}/'));
     _names = {..._names}..remove(m.id);
@@ -574,15 +596,74 @@ class Decisions extends ChangeNotifier {
 
   Future<void> syncAll() => Future.wait([for (final m in machines) sync(m.id)]);
 
+  /// Syncs without having been asked to. Servers ban who fails to log in
+  /// again and again: after a failure it waits, longer each time.
+  Future<void> look() => Future.wait([for (final m in machines) _look(m.id)]);
+
+  Future<void> _look(String id) => _mayLook(id) ? sync(id) : Future.value();
+
+  static const _afterRefusal = [Duration(hours: 1), Duration(hours: 6), Duration(days: 1)];
+  static const _afterFailure = [Duration(minutes: 1), Duration(minutes: 2), Duration(minutes: 5), Duration(minutes: 10), Duration(minutes: 15)];
+
+  bool _mayLook(String id) {
+    bool over(DateTime? until, Duration most) {
+      if (until == null) return true;
+      final left = until.difference(clock.now());
+      return left <= Duration.zero || left > most; // the phone's clock was set back
+    }
+
+    return over(_refused[id]?.until, _afterRefusal.last) && over(_failed[id]?.until, _afterFailure.last);
+  }
+
+  Future<void> _forgive(String id) async {
+    if (!_refused.containsKey(id)) return;
+    _refused = {..._refused}..remove(id);
+    await Store.saveRefused(_refused).catchError((Object e) => debugPrint('Could not save that it lets in: $e'));
+  }
+
+  /// Takes note of a failure of an attempt made at [began].
+  Future<void> _failedAt(String id, DateTime began, LinkError e) async {
+    Duration wait(List<Duration> all, int times) => all[times.clamp(1, all.length) - 1];
+    if (e is KeyRefused || _refused.containsKey(id)) {
+      // Not reached after a refusal: perhaps banned already.
+      final times = (_refused[id]?.times ?? 0) + 1;
+      _refused = {..._refused, id: (times: times, until: clock.now().add(wait(_afterRefusal, times)))};
+      await Store.saveRefused(_refused);
+    } else {
+      final times = (_failed[id]?.times ?? 0) + 1;
+      // Somewhat less, for a timer that comes around by then.
+      _failed[id] = (times: times, until: began.add(wait(_afterFailure, times) - const Duration(seconds: 5)));
+    }
+  }
+
+  /// Whether to keep the connections for the next time, rather than to log in
+  /// again each time.
+  void keepConnections(bool on) {
+    _keeps = on;
+    if (on) return;
+    for (final l in _kept.values) {
+      l.close();
+    }
+    _kept.clear();
+  }
+
   /// Starts over what has been under way for longer than [age]: after the
   /// phone changed networks, its connection may hang until it times out.
-  Future<void> syncAfresh([Duration age = Duration.zero]) {
+  /// Not [asked] for, a machine that refused the key is left alone.
+  Future<void> syncAfresh([Duration age = Duration.zero, bool asked = true]) {
+    if (age == Duration.zero) {
+      for (final l in _kept.values) {
+        l.close();
+      }
+      _kept.clear();
+    }
     for (final e in _links.entries.toList()) {
       if (clock.now().difference(e.value.since) < age) continue;
       _again.add(e.key);
       e.value.link.close();
     }
-    return syncAll();
+    _failed.clear(); // it may be another network by now
+    return asked ? syncAll() : look();
   }
 
   /// Sends what waits for a machine and fetches its questions. One at a
@@ -611,8 +692,9 @@ class Decisions extends ChangeNotifier {
     if (m == null || _disposed) return;
     final s = state(id)..busy = true;
     _changed();
-    final link = _link(m);
-    _links[id] = (link: link, since: clock.now());
+    final began = clock.now(), kept = _kept.remove(id), link = kept ?? _link(m);
+    _links[id] = (link: link, since: began);
+    var fine = false;
     try {
       final became = <String, String?>{};
       for (final b in _back.where((b) => b.machine == id).toList()) {
@@ -656,6 +738,8 @@ class Decisions extends ChangeNotifier {
         ..from = m.address
         ..fresh = true
         ..error = null;
+      _failed.remove(id);
+      await _forgive(id);
       // First this: without it, what was sent would seem to be gone, should
       // the app be closed now.
       await Store.saveOverview(id, {'at': s.at!.toUtc().toIso8601String(), 'from': s.from, 'overview': reply});
@@ -667,14 +751,25 @@ class Decisions extends ChangeNotifier {
         _lookAgain(id);
       }
       await _settle(id, became);
+      fine = true;
     } on Stopped {
       // It starts over at once.
     } on LinkError catch (e) {
-      s.error = e;
+      // A kept connection that was gone says nothing about the machine.
+      if (kept != null && !e.before && e is! NoHelper) {
+        _again.add(id);
+      } else {
+        s.error = e;
+        if (machines.contains(m)) await _failedAt(id, began, e).catchError((Object e) => debugPrint('Could not save the refusal: $e'));
+      }
     } catch (e) {
       s.error = LinkError('Could not save on this phone: $e');
     } finally {
-      link.close();
+      if (fine && _keeps && !_disposed && machines.contains(m)) {
+        _kept[id] = link;
+      } else {
+        link.close();
+      }
       _links.remove(id);
       s.busy = false;
       _changed();
@@ -685,7 +780,7 @@ class Decisions extends ChangeNotifier {
   void _lookAgain(String id) {
     _looks.remove(id)?.forEach((t) => t.cancel());
     if (_disposed) return;
-    _looks[id] = [for (final s in const [5, 20]) Timer(Duration(seconds: s), () => sync(id))];
+    _looks[id] = [for (final s in const [5, 20]) Timer(Duration(seconds: s), () => _look(id))];
   }
 
   /// A connection to ask a machine more: browsing its folders, its prompts.

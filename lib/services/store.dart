@@ -7,6 +7,10 @@ import '../models/pending.dart';
 import 'keys.dart';
 import 'notices.dart';
 
+/// How often a machine refused this phone's key, and until when it is left
+/// alone.
+typedef Refusal = ({int times, DateTime until});
+
 /// The questions the author was told of, those they have seen, and what the
 /// notification says now.
 typedef Told = ({Set<String> told, Set<String> seen, String? shown});
@@ -98,6 +102,21 @@ class Store {
   static Future<List<TakenBack>> takenBack() async =>
       [for (final t in await _json('taken_back_v1') as List? ?? []) TakenBack.fromJson((t as Map).cast())];
   static Future<void> saveTakenBack(List<TakenBack> all) => _save('taken_back_v1', [for (final t in all) t.toJson()]);
+
+  /// Without it, a machine is only tried sooner: no reason to stop.
+  static Future<Map<String, Refusal>> refused() async {
+    try {
+      return {
+        for (final e in (await _json('refused_v1') as Map? ?? {}).entries)
+          e.key as String: (times: (e.value as Map)['times'] as int, until: DateTime.parse((e.value as Map)['until'] as String)),
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static Future<void> saveRefused(Map<String, Refusal> all) =>
+      _save('refused_v1', {for (final e in all.entries) e.key: {'times': e.value.times, 'until': e.value.until.toUtc().toIso8601String()}});
 
   static Future<String> knownHosts() async => await _storage.read(key: 'known_hosts_v1') ?? '';
   static Future<void> saveKnownHosts(String text) => _storage.write(key: 'known_hosts_v1', value: text);

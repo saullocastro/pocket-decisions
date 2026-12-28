@@ -117,7 +117,10 @@ class MachineNotice extends StatelessWidget {
         // Both are kept in the home folder, which may be on another machine.
         if (s.at != null && s.from == machine.address && (e is KeyRefused || e is NoHelper))
           'It worked ${ago(s.at!)}. If nothing was changed since, there or on this phone, its home folder may be away for '
-              'the moment: try again later.',
+              'the moment, or the account may be blocked.',
+        if (e is KeyRefused)
+          'So as not to be banned for failed logins, the app now tries by itself only after an hour, and then less often. '
+              'Tap "Try again" once the key is let in.',
         if (s.at != null && old) 'What is shown was fetched ${ago(s.at!)}.',
       ].join(' '),
       icon: Icons.cloud_off_outlined,

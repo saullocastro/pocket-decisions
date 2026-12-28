@@ -4,7 +4,8 @@
     python3 test/fixtures/server.py HOME_DIR
 
 Listens on 127.0.0.1 on a free port and prints "PORT <n>". Lets in the keys
-in HOME_DIR/keys (read at each login). Whatever command is asked for, it runs
+in HOME_DIR/keys (read at each login), and adds a line to HOME_DIR/logins for
+each that is tried. Whatever command is asked for, it runs
 the helper's `app`, with HOME_DIR as the home folder, as sshd does for a key
 limited to one command. While HOME_DIR/<name> exists:
 
@@ -33,6 +34,8 @@ class Server(asyncssh.SSHServer):
         self.conn = conn
 
     def begin_auth(self, username):
+        with open(os.path.join(HOME, "logins"), "a") as f:
+            f.write("login\n")
         return True
 
     def public_key_auth_supported(self):

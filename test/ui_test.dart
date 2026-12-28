@@ -436,7 +436,7 @@ void main() {
 
   testWidgets('without a connection the last questions stay, and an answer waits', (t) async {
     final d = await start(t, fake);
-    fake.error = LinkError('Could not reach Lab server.');
+    fake.error = LinkError('Could not reach Lab server.')..before = true;
     await openQuestion(t, title);
     await tap(t, find.text('Agree'));
     await tap(t, find.text('Send'));
@@ -680,6 +680,87 @@ void main() {
     await t.pump();
     await d.removeMachine(d.machines.single);
     expect(fake.hungUp, 2);
+    await end(t, d);
+  });
+
+  testWidgets('a machine that refuses the key is left alone, but not for good', (t) async {
+    final d = await start(t, fake);
+    int tries() => sent('list').length;
+    fake
+      ..error = (KeyRefused(d.machines.single)..before = true)
+      ..asked.clear();
+    await t.pump(const Duration(minutes: 1));
+    await t.pumpAndSettle();
+    expect(tries(), 1);
+    expect(find.textContaining('So as not to be banned for failed logins'), findsOneWidget);
+    // Neither with time, nor coming back, nor with something to send.
+    for (var i = 0; i < 30; i++) {
+      await t.pump(const Duration(minutes: 1));
+    }
+    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await d.write(d.projects.single, 'Go on.');
+    await t.pumpAndSettle();
+    expect((tries(), sent('ask').length), (1, 0));
+    for (var i = 0; i < 30; i++) {
+      await t.pump(const Duration(minutes: 1));
+    }
+    expect(sent('ask'), hasLength(1), reason: 'after an hour');
+    for (var i = 0; i < 5 * 60; i++) {
+      await t.pump(const Duration(minutes: 1));
+    }
+    expect(sent('ask'), hasLength(1), reason: 'then after six');
+    // Asked to, at once; and once it is let in, all is as before.
+    fake.error = null;
+    await tap(t, find.text('Try again'));
+    expect((d.state('m1').error, d.outbox.length), (null, 0));
+    final before = tries();
+    await t.pump(const Duration(minutes: 1));
+    expect(tries(), greaterThan(before));
+    expect(await Store.refused(), isEmpty);
+    await end(t, d);
+  });
+
+  testWidgets('the connection is kept while the app is on screen, and no longer', (t) async {
+    final d = await start(t, fake);
+    final before = fake.closed;
+    for (var i = 0; i < 5; i++) {
+      await t.pump(const Duration(minutes: 1));
+    }
+    expect(fake.closed, before);
+    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    expect(fake.closed, before + 1);
+    await d.look();
+    expect(fake.closed, before + 2);
+    for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await t.pumpAndSettle();
+    await end(t, d);
+  });
+
+  testWidgets('a machine that does not answer is tried less and less often', (t) async {
+    final d = await start(t, fake);
+    fake
+      ..error = (LinkError('Lab server does not answer.')..before = true)
+      ..asked.clear();
+    final at = <int>[];
+    for (var i = 1; i <= 50; i++) {
+      final n = fake.asked.length;
+      await t.pump(const Duration(minutes: 1));
+      if (fake.asked.length > n) at.add(i);
+    }
+    expect(at, [1, 2, 4, 9, 19, 34, 49]);
+    // Back in the app, perhaps on another network: at once.
+    final n = fake.asked.length;
+    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await t.pumpAndSettle();
+    expect(fake.asked, hasLength(n + 1));
     await end(t, d);
   });
 
@@ -1586,7 +1667,7 @@ void main() {
       expect(d.outbox, isEmpty);
       expect(note(t), 'And the rest.\n\nGo on.');
       expect(sent('cancel').single, containsPair('id', id));
-      expect(sent('ask'), hasLength(1));
+      expect(sent('ask'), hasLength(2)); // again over a new connection
       await d.syncAll();
       expect(sent('cancel'), hasLength(1));
       // Had Claude read it, the author hears of that.

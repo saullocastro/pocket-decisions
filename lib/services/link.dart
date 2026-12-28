@@ -32,7 +32,7 @@ class KeyUnreadable extends LinkError {
 
 /// The machine doesn't accept this phone's key (yet).
 class KeyRefused extends LinkError {
-  KeyRefused(Machine m) : super('${m.title} doesn\'t accept this phone\'s key yet.');
+  KeyRefused(Machine m) : super('${m.title} doesn\'t accept this phone\'s key.');
 }
 
 /// The helper isn't there.

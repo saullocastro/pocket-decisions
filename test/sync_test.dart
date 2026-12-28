@@ -343,6 +343,38 @@ void main() {
     }
   });
 
+  test('while the app is on screen one login does, and a lost connection is made anew', () async {
+    int logins() => file('logins').readAsLinesSync().length;
+    final before = logins();
+    d.keepConnections(true);
+    for (var i = 0; i < 5; i++) {
+      await d.look();
+      expect(error(), isNull);
+    }
+    expect(logins(), before + 1);
+    file('deaf').writeAsStringSync('');
+    await d.answer(entry(), q('Q12'), Reply.agree, '');
+    await d.sync(machine.id);
+    expect((error(), d.outbox.length), (null, 0));
+    expect((await there()).keys, ['Q12']);
+    expect(logins(), before + 2);
+    d.keepConnections(false);
+    await d.look();
+    await d.look();
+    expect(logins(), before + 4);
+  });
+
+  test('a refused key is not tried again and again', () async {
+    d.keepConnections(true);
+    file('keys').writeAsStringSync('');
+    final before = file('logins').readAsLinesSync().length;
+    for (var i = 0; i < 10; i++) {
+      await d.look();
+    }
+    expect(error(), isA<KeyRefused>());
+    expect(file('logins').readAsLinesSync(), hasLength(before + 1));
+  });
+
   test('browses and chooses folders', () async {
     Directory('${home.path}/second/.git').createSync(recursive: true);
     final link = d.open(machine);

@@ -83,7 +83,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// What Android asks for now and then, while the app is out of sight.
   Future<void> _check() async {
     if (!mounted || !_decisions.loaded) return;
-    await _decisions.syncAll();
+    await _decisions.look();
     if (mounted) await Herald.tell(_decisions, seen: _inSight);
   }
 
@@ -96,8 +96,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted) return;
     final decisions = DecisionsScope.read(context);
     _timer?.cancel();
-    _timer = Timer.periodic(_every, (_) => decisions.syncAll());
-    unawaited(age == null ? decisions.syncAll() : decisions.syncAfresh(age));
+    _timer = Timer.periodic(_every, (_) => decisions.look());
+    decisions.keepConnections(true);
+    unawaited(age == null ? decisions.look() : decisions.syncAfresh(age, false));
   }
 
   @override
@@ -111,6 +112,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } else if (state == AppLifecycleState.paused) {
       _away = true;
       _timer?.cancel();
+      decisions.keepConnections(false);
       unawaited(decisions.saveDrafts());
     }
   }
