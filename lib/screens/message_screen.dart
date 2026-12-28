@@ -295,6 +295,7 @@ class MessagesUnderWay extends StatelessWidget {
 Future<void> takeBack(BuildContext context, Entry e, Iterable<String> ids) async {
   final decisions = DecisionsScope.read(context);
   final link = decisions.open(e.machine);
+  var refused = false;
   try {
     for (final id in ids) {
       final reply = await link.request({'op': 'cancel', 'project': e.project.key, 'id': id});
@@ -302,9 +303,10 @@ Future<void> takeBack(BuildContext context, Entry e, Iterable<String> ids) async
       if (reply['result'] == 'received') throw LinkError('Not taken back: Claude had already received it.');
     }
   } on LinkError catch (error) {
+    refused = error is KeyRefused;
     if (context.mounted) snack(context, error.message);
   } finally {
     link.close();
-    await decisions.sync(e.machine.id);
+    if (!refused) await decisions.sync(e.machine.id);
   }
 }

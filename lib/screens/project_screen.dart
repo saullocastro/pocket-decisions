@@ -134,7 +134,7 @@ class ProjectScreen extends StatelessWidget {
         onPressed: () => _write(context, e),
       ),
       body: RefreshIndicator(
-        onRefresh: () => decisions.syncAfresh(const Duration(seconds: 5)),
+        onRefresh: () => decisions.syncAfresh(const Duration(seconds: 5), true, e.machine.id),
         child: ListView(
           padding: const EdgeInsets.only(bottom: 96), // the button
           physics: const AlwaysScrollableScrollPhysics(),

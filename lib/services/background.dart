@@ -171,7 +171,7 @@ class BackgroundCheck {
     try {
       await d.load();
       if (_halt.isCompleted) return;
-      await d.syncAll();
+      await d.look();
       if (!_halt.isCompleted) await Herald.tell(d, seen: false);
     } finally {
       await d.end();

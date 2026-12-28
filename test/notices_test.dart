@@ -4,6 +4,7 @@ import 'dart:ui';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pocket_decisions/models/machine.dart';
 import 'package:pocket_decisions/models/overview.dart';
 import 'package:pocket_decisions/services/background.dart';
 import 'package:pocket_decisions/services/decisions.dart';
@@ -323,6 +324,27 @@ void main() {
       expect(fake.asked.map((r) => r['op']), ['answer', 'list']);
       expect(phone.said, hasLength(1));
       expect(await Store.outbox(), isEmpty);
+    });
+
+    test('leaves a machine alone that refused the key, and the app knows of it', () async {
+      final m = (await Store.machines()).single;
+      fake.error = KeyRefused(m)..before = true;
+      for (var i = 0; i < 4; i++) {
+        await check().run();
+      }
+      expect(fake.asked, hasLength(1));
+      final d = Decisions(link: (_) => fake);
+      await d.load();
+      expect(d.state(m.id).error, isA<KeyRefused>());
+      await d.look();
+      expect(fake.asked, hasLength(1));
+      // Another address is another matter.
+      fake.error = null;
+      await d.saveMachine(Machine(id: m.id, hostname: 'other', username: 'ada'));
+      await d.sync(m.id);
+      expect(d.state(m.id).error, isNull);
+      expect(await Store.refused(), isEmpty);
+      await d.end();
     });
 
     test('looks also if only sessions that stop are wanted', () async {

@@ -1,3 +1,4 @@
+import 'package:clock/clock.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/machine.dart';
@@ -15,6 +16,12 @@ String ago(DateTime at) {
   if (d.inHours < 1) return '${d.inMinutes} min ago';
   if (d.inDays < 1) return '${d.inHours} h ago';
   return d.inDays == 1 ? 'yesterday' : '${d.inDays} days ago';
+}
+
+/// How long until [at], roughly.
+String until(DateTime at) {
+  final m = (at.difference(clock.now()).inSeconds / 60).ceil().clamp(1, 24 * 60);
+  return m < 60 ? '$m min' : '${(m / 60).round()} h';
 }
 
 String count(int n, String one, [String? many]) => '$n ${n == 1 ? one : many ?? '${one}s'}';
@@ -116,8 +123,10 @@ class MachineNotice extends StatelessWidget {
         e.message,
         // Both are kept in the home folder, which may be on another machine.
         if (s.at != null && s.from == machine.address && (e is KeyRefused || e is NoHelper))
-          'It worked ${ago(s.at!)}. If nothing was changed since, there or on this phone, its home folder may be away for '
-              'the moment: try again later.',
+          'It worked ${ago(s.at!)}: its home folder may be away for the moment, or the account blocked.',
+        if (decisions.leftAloneUntil(machine.id) case final at?)
+          '${e is KeyRefused ? 'Servers' : 'It refused this phone\'s key before, and servers'} may ban who tries that too often, '
+              'so the app tries again only in about ${until(at)}. "Try again" tries at once, but each failure makes the wait longer.',
         if (s.at != null && old) 'What is shown was fetched ${ago(s.at!)}.',
       ].join(' '),
       icon: Icons.cloud_off_outlined,

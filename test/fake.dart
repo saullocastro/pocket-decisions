@@ -57,6 +57,9 @@ class FakeMachine implements Link {
   /// While this is there, it says nothing, until the app hangs up.
   Completer<void>? hold;
   int hungUp = 0;
+
+  /// The connections closed.
+  int closed = 0;
   Map<String, dynamic>? Function(Map<String, dynamic>)? reply;
 
   @override
@@ -92,6 +95,7 @@ class FakeMachine implements Link {
 
   @override
   void close() {
+    closed++;
     if (hold == null || hold!.isCompleted) return;
     hungUp++;
     hold!.completeError(Stopped());

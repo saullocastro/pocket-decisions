@@ -409,10 +409,14 @@ void main() {
     await t.pageBack();
     await t.pumpAndSettle();
     expect(find.textContaining('It is sent when the app is open and reaches the machine.'), findsOneWidget);
-    fake.error = KeyRefused(m);
+    fake.error = NoHelper(m);
     await d.syncAll();
     await t.pumpAndSettle();
     expect(find.textContaining('It is sent once what is said above is settled.'), findsOneWidget);
+    fake.error = KeyRefused(m)..before = true;
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.textContaining('It is sent once the key is let in: then tap "Try again".'), findsOneWidget);
     d.state(m.id).error = null; // under way
     d.notifyListeners();
     await t.pumpAndSettle();
@@ -436,7 +440,7 @@ void main() {
 
   testWidgets('without a connection the last questions stay, and an answer waits', (t) async {
     final d = await start(t, fake);
-    fake.error = LinkError('Could not reach Lab server.');
+    fake.error = LinkError('Could not reach Lab server.')..before = true;
     await openQuestion(t, title);
     await tap(t, find.text('Agree'));
     await tap(t, find.text('Send'));
@@ -680,6 +684,265 @@ void main() {
     await t.pump();
     await d.removeMachine(d.machines.single);
     expect(fake.hungUp, 2);
+    await end(t, d);
+  });
+
+  testWidgets('a machine that refuses the key is left alone, but not for good', (t) async {
+    final d = await start(t, fake);
+    int tries() => sent('list').length;
+    fake
+      ..error = (KeyRefused(d.machines.single)..before = true)
+      ..asked.clear();
+    await t.pump(const Duration(minutes: 1));
+    await t.pumpAndSettle();
+    expect(tries(), 1);
+    expect(find.textContaining('too often, so the app tries again only in about 1 h.'), findsOneWidget);
+    // Neither with time, nor coming back, nor with something to send.
+    for (var i = 0; i < 30; i++) {
+      await t.pump(const Duration(minutes: 1));
+    }
+    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await d.write(d.projects.single, 'Go on.');
+    await t.pumpAndSettle();
+    expect((tries(), sent('ask').length), (1, 0));
+    for (var i = 0; i < 30; i++) {
+      await t.pump(const Duration(minutes: 1));
+    }
+    expect(sent('ask'), hasLength(1), reason: 'after an hour');
+    for (var i = 0; i < 5 * 60; i++) {
+      await t.pump(const Duration(minutes: 1));
+    }
+    expect(sent('ask'), hasLength(1), reason: 'then after six');
+    // Asked to, at once; and once it is let in, all is as before.
+    fake.error = null;
+    await tap(t, find.text('Try again'));
+    expect((d.state('m1').error, d.outbox.length), (null, 0));
+    final before = tries();
+    await t.pump(const Duration(minutes: 1));
+    expect(tries(), greaterThan(before));
+    expect(await Store.refused(), isEmpty);
+    await end(t, d);
+  });
+
+  testWidgets('a refusal counts once, however the app is used meanwhile', (t) async {
+    final d = await start(t, fake);
+    fake
+      ..error = (KeyRefused(d.machines.single)..before = true)
+      ..asked.clear()
+      ..hold = Completer();
+    // Something is written while the login is under way.
+    unawaited(d.look());
+    await t.pump();
+    await d.write(d.projects.single, 'Go on.');
+    fake.hold!.complete();
+    await t.pumpAndSettle();
+    expect((fake.asked.length, (await Store.refused())['m1']!.times), (1, 1));
+    // The app is left and opened again during one that was asked for.
+    fake.hold = Completer();
+    unawaited(d.sync('m1'));
+    await t.pump();
+    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await t.pump();
+    expect((fake.asked.length, fake.hungUp), (2, 0));
+    fake.hold!.complete();
+    await t.pumpAndSettle();
+    expect((fake.asked.length, (await Store.refused())['m1']!.times), (2, 2));
+    expect(find.textContaining('only in about 6 h.'), findsOneWidget);
+    // Asked for during a login, it is made once more.
+    fake.hold = Completer();
+    final both = [d.sync('m1'), d.sync('m1')];
+    fake.hold!.complete();
+    await Future.wait(both);
+    expect(fake.asked, hasLength(4));
+    await t.pumpAndSettle();
+    expect(find.textContaining('only in about 24 h.'), findsOneWidget);
+    // Taking something back is no reason to log in.
+    await d.dontSend(d.outbox.single);
+    await d.write(d.projects.single, 'More.');
+    await d.discard(d.outbox.single);
+    await t.pumpAndSettle();
+    expect(fake.asked, hasLength(4));
+    // Not reached after that: it is still left alone, and says so.
+    await d.write(d.projects.single, 'And more.');
+    fake.error = LinkError('Lab server does not answer.')..before = true;
+    await d.sync('m1');
+    await t.pumpAndSettle();
+    expect(find.textContaining('It refused this phone\'s key before'), findsOneWidget);
+    expect(find.textContaining('only in about 24 h.'), findsOneWidget);
+    expect(find.textContaining('then tap "Try again"'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('what is said of a machine left alone keeps up with the time', (t) async {
+    final d = await start(t, fake);
+    fake.error = KeyRefused(d.machines.single)..before = true;
+    await d.sync('m1');
+    await t.pumpAndSettle();
+    expect(find.textContaining('It worked just now'), findsOneWidget);
+    expect(find.textContaining('only in about 1 h.'), findsOneWidget);
+    d.state('m1').at = DateTime.now().subtract(const Duration(hours: 6));
+    for (var i = 0; i < 30; i++) {
+      await t.pump(const Duration(minutes: 1));
+    }
+    expect(find.textContaining('It worked 6 h ago'), findsOneWidget);
+    expect(find.textContaining('only in about 30 min.'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('let in for something else, what waits goes too', (t) async {
+    final d = await start(t, fake);
+    fake.error = KeyRefused(d.machines.single)..before = true;
+    await d.write(d.projects.single, 'Go on.');
+    await t.pumpAndSettle();
+    fake
+      ..error = null
+      ..asked.clear();
+    await d.open(d.machines.single).request({'op': 'browse'});
+    await t.pumpAndSettle();
+    expect(sent('ask'), hasLength(1));
+    expect((d.state('m1').error, d.outbox.length, (await Store.refused()).length), (null, 0, 0));
+    // Also if it wasn't reached often before.
+    fake.error = LinkError('Lab server does not answer.')..before = true;
+    for (var i = 0; i < 5; i++) {
+      await d.sync('m1');
+    }
+    fake.error = KeyRefused(d.machines.single)..before = true;
+    await d.sync('m1');
+    fake
+      ..error = null
+      ..asked.clear();
+    await d.open(d.machines.single).request({'op': 'browse'});
+    await t.pumpAndSettle();
+    expect(sent('list'), hasLength(1));
+    // The same if only what was asked for failed.
+    fake.error = KeyRefused(d.machines.single)..before = true;
+    await d.sync('m1');
+    fake.error = NoHelper(d.machines.single);
+    await expectLater(d.open(d.machines.single).request({'op': 'browse'}), throwsA(isA<NoHelper>()));
+    expect(await Store.refused(), isEmpty);
+    // Refused there, the connection kept is no longer of use.
+    fake.error = null;
+    await d.sync('m1');
+    final before = fake.closed;
+    fake.error = KeyRefused(d.machines.single)..before = true;
+    await expectLater(d.open(d.machines.single).request({'op': 'browse'}), throwsA(isA<KeyRefused>()));
+    expect(fake.closed, before + 1);
+    await end(t, d);
+  });
+
+  testWidgets('a connection older than the refusal does not end the waiting', (t) async {
+    final d = await start(t, fake);
+    for (final fails in [false, true]) {
+      fake.error = null;
+      final page = d.open(d.machines.single);
+      await page.request({'op': 'browse'});
+      fake.error = KeyRefused(d.machines.single)..before = true;
+      await d.sync('m1');
+      fake.asked.clear();
+      for (var i = 0; i < 10; i++) {
+        fake.error = fails ? NoHelper(d.machines.single) : null;
+        await page.request({'op': 'browse'}).then((_) {}, onError: (_) {});
+        fake.error = KeyRefused(d.machines.single)..before = true;
+        await d.look();
+      }
+      expect(sent('list'), isEmpty);
+      expect(await Store.refused(), hasLength(1));
+      fake.error = null;
+      await d.sync('m1');
+    }
+    await end(t, d);
+  });
+
+  testWidgets('what waits for two machines is not said to wait for one', (t) async {
+    final a = Machine(id: 'm1', label: 'Lab server', hostname: 'lab', username: 'ada'), b = Machine(id: 'm2', label: 'Office', hostname: 'office', username: 'ada');
+    final d = await start(t, fake, machines: [a, b]);
+    fake.error = KeyRefused(a)..before = true;
+    await d.sync('m1');
+    fake.error = LinkError('Office does not answer.')..before = true;
+    await d.sync('m2');
+    for (final e in d.projects) {
+      await d.write(e, 'Go on.');
+    }
+    await t.pump(const Duration(seconds: 11));
+    await t.pumpAndSettle();
+    expect(find.textContaining('once the key is let in'), findsNothing);
+    expect(find.textContaining('They are sent once what is said above is settled.'), findsOneWidget);
+    // Nor when both can't be reached now, and one refused before.
+    await d.sync('m1');
+    await t.pumpAndSettle();
+    expect(find.textContaining('They are sent once what is said above is settled.'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('pulling down on a project asks its own machine only', (t) async {
+    final other = Machine(id: 'm2', label: 'Office', hostname: 'office.example.org', username: 'ada');
+    final d = await start(t, fake, machines: [Machine(id: 'm1', hostname: 'lab', username: 'ada'), other]);
+    await tap(t, find.text('Bridge monitoring').first);
+    fake.asked.clear();
+    await t.fling(find.byType(ListView).last, const Offset(0, 400), 1000);
+    await t.pumpAndSettle();
+    expect(fake.asked, hasLength(1));
+    await end(t, d);
+  });
+
+  testWidgets('pulling down asks over a new connection', (t) async {
+    final d = await start(t, fake);
+    final before = fake.closed;
+    await d.syncAfresh(const Duration(seconds: 5));
+    expect(fake.closed, before + 1);
+    // A glance at the notifications is no reason for one.
+    await d.syncAfresh(const Duration(seconds: 5), false);
+    expect(fake.closed, before + 1);
+    await end(t, d);
+  });
+
+  testWidgets('the connection is kept while the app is on screen, and no longer', (t) async {
+    final d = await start(t, fake);
+    final before = fake.closed;
+    for (var i = 0; i < 5; i++) {
+      await t.pump(const Duration(minutes: 1));
+    }
+    expect(fake.closed, before);
+    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    expect(fake.closed, before + 1);
+    await d.look();
+    expect(fake.closed, before + 2);
+    for (final s in [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await t.pumpAndSettle();
+    await end(t, d);
+  });
+
+  testWidgets('a machine that does not answer is tried less and less often', (t) async {
+    final d = await start(t, fake);
+    fake
+      ..error = (LinkError('Lab server does not answer.')..before = true)
+      ..asked.clear();
+    final at = <int>[];
+    for (var i = 1; i <= 50; i++) {
+      final n = fake.asked.length;
+      await t.pump(const Duration(minutes: 1));
+      if (fake.asked.length > n) at.add(i);
+    }
+    expect(at, [1, 2, 4, 9, 19, 34, 49]);
+    // Back in the app, perhaps on another network: at once.
+    final n = fake.asked.length;
+    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await t.pumpAndSettle();
+    expect(fake.asked, hasLength(n + 1));
+    // And with something to send.
+    await d.write(d.projects.single, 'Go on.');
+    await t.pumpAndSettle();
+    expect(sent('ask'), hasLength(1));
     await end(t, d);
   });
 
@@ -1586,7 +1849,7 @@ void main() {
       expect(d.outbox, isEmpty);
       expect(note(t), 'And the rest.\n\nGo on.');
       expect(sent('cancel').single, containsPair('id', id));
-      expect(sent('ask'), hasLength(1));
+      expect(sent('ask'), hasLength(2)); // again over a new connection
       await d.syncAll();
       expect(sent('cancel'), hasLength(1));
       // Had Claude read it, the author hears of that.
@@ -1856,6 +2119,18 @@ void main() {
       await tap(t, find.text('Renew'));
       expect(find.text('Not renewed. Lab server: there is no curl here to fetch it with.'), findsOneWidget);
       await end(t, last);
+    });
+
+    testWidgets('is one login, when the key is refused', (t) async {
+      final d = await start(t, fake);
+      fake
+        ..error = (KeyRefused(lab)..before = true)
+        ..asked.clear();
+      await expectLater(d.renew(lab), throwsA(isA<KeyRefused>()));
+      await t.pumpAndSettle();
+      expect(fake.asked, hasLength(1));
+      expect((await Store.refused())['m1']!.times, 1);
+      await end(t, d);
     });
 
     testWidgets('does not wait for another machine, which is asked again too', (t) async {
