@@ -805,6 +805,19 @@ void main() {
     await t.pumpAndSettle();
     expect(sent('ask'), hasLength(1));
     expect((d.state('m1').error, d.outbox.length, (await Store.refused()).length), (null, 0, 0));
+    // Also if it wasn't reached often before.
+    fake.error = LinkError('Lab server does not answer.')..before = true;
+    for (var i = 0; i < 5; i++) {
+      await d.sync('m1');
+    }
+    fake.error = KeyRefused(d.machines.single)..before = true;
+    await d.sync('m1');
+    fake
+      ..error = null
+      ..asked.clear();
+    await d.open(d.machines.single).request({'op': 'browse'});
+    await t.pumpAndSettle();
+    expect(sent('list'), hasLength(1));
     // The same if only what was asked for failed.
     fake.error = KeyRefused(d.machines.single)..before = true;
     await d.sync('m1');
@@ -821,6 +834,29 @@ void main() {
     await end(t, d);
   });
 
+  testWidgets('a connection older than the refusal does not end the waiting', (t) async {
+    final d = await start(t, fake);
+    for (final fails in [false, true]) {
+      fake.error = null;
+      final page = d.open(d.machines.single);
+      await page.request({'op': 'browse'});
+      fake.error = KeyRefused(d.machines.single)..before = true;
+      await d.sync('m1');
+      fake.asked.clear();
+      for (var i = 0; i < 10; i++) {
+        fake.error = fails ? NoHelper(d.machines.single) : null;
+        await page.request({'op': 'browse'}).then((_) {}, onError: (_) {});
+        fake.error = KeyRefused(d.machines.single)..before = true;
+        await d.look();
+      }
+      expect(sent('list'), isEmpty);
+      expect(await Store.refused(), hasLength(1));
+      fake.error = null;
+      await d.sync('m1');
+    }
+    await end(t, d);
+  });
+
   testWidgets('what waits for two machines is not said to wait for one', (t) async {
     final a = Machine(id: 'm1', label: 'Lab server', hostname: 'lab', username: 'ada'), b = Machine(id: 'm2', label: 'Office', hostname: 'office', username: 'ada');
     final d = await start(t, fake, machines: [a, b]);
@@ -834,6 +870,10 @@ void main() {
     await t.pump(const Duration(seconds: 11));
     await t.pumpAndSettle();
     expect(find.textContaining('once the key is let in'), findsNothing);
+    expect(find.textContaining('They are sent once what is said above is settled.'), findsOneWidget);
+    // Nor when both can't be reached now, and one refused before.
+    await d.sync('m1');
+    await t.pumpAndSettle();
     expect(find.textContaining('They are sent once what is said above is settled.'), findsOneWidget);
     await end(t, d);
   });

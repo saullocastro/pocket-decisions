@@ -815,6 +815,7 @@ class Decisions extends ChangeNotifier {
           _changed();
         } else if (_refused.containsKey(m.id)) {
           // It lets the phone in again: what waits can go.
+          _failed.remove(m.id);
           await _forgive(m.id);
           unawaited(_look(m.id));
         }
@@ -827,17 +828,27 @@ class _Noting implements Link {
   final Link _link;
   final Future<void> Function(KeyRefused?) _note;
 
+  /// Whether its login was noted. What comes after on the same connection
+  /// says nothing of whether the phone would be let in now.
+  bool _in = false;
+
+  Future<void> _letIn() async {
+    if (_in) return;
+    _in = true;
+    await _note(null);
+  }
+
   @override
   Future<Map<String, dynamic>> request(Map<String, dynamic> request) async {
     try {
       final reply = await _link.request(request);
-      await _note(null);
+      await _letIn();
       return reply;
     } on LinkError catch (e) {
       if (e is KeyRefused) {
         await _note(e).catchError((Object e) => debugPrint('Could not save the refusal: $e'));
       } else if (!e.before && e is! Stopped) {
-        await _note(null);
+        await _letIn();
       }
       rethrow;
     }

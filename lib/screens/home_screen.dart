@@ -153,10 +153,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final one = left.length == 1;
     final errors = [for (final p in left) DecisionsScope.read(context).state(p.machine).error];
     if (errors.contains(null)) return 'Keep the app open until ${one ? 'it is' : 'they are'} sent.';
-    if (left.every((p) => DecisionsScope.read(context).leftAloneUntil(p.machine) != null)) {
-      return '${one ? 'It is' : 'They are'} sent once the key is let in: then tap "Try again".';
-    }
-    return errors.any((e) => e is KeyRefused || e is NoHelper || e is UnknownHost || e is KeyUnreadable)
+    final alone = left.where((p) => DecisionsScope.read(context).leftAloneUntil(p.machine) != null).length;
+    if (alone == left.length) return '${one ? 'It is' : 'They are'} sent once the key is let in: then tap "Try again".';
+    return alone > 0 || errors.any((e) => e is KeyRefused || e is NoHelper || e is UnknownHost || e is KeyUnreadable)
         ? '${one ? 'It is' : 'They are'} sent once what is said above is settled.'
         : '${one ? 'It is' : 'They are'} sent when the app is open and reaches the machine.';
   }
