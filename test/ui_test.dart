@@ -857,6 +857,23 @@ void main() {
     await end(t, d);
   });
 
+  testWidgets('a page that was refused itself does end the waiting once let in', (t) async {
+    final d = await start(t, fake);
+    final page = d.open(d.machines.single);
+    await page.request({'op': 'browse'});
+    fake.error = KeyRefused(d.machines.single)..before = true;
+    await page.request({'op': 'browse'}).then((_) {}, onError: (_) {});
+    expect(await Store.refused(), hasLength(1));
+    fake
+      ..error = null
+      ..asked.clear();
+    await page.request({'op': 'browse'});
+    await t.pumpAndSettle();
+    expect(await Store.refused(), isEmpty);
+    expect(sent('list'), hasLength(1));
+    await end(t, d);
+  });
+
   testWidgets('what waits for two machines is not said to wait for one', (t) async {
     final a = Machine(id: 'm1', label: 'Lab server', hostname: 'lab', username: 'ada'), b = Machine(id: 'm2', label: 'Office', hostname: 'office', username: 'ada');
     final d = await start(t, fake, machines: [a, b]);

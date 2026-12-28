@@ -846,6 +846,7 @@ class _Noting implements Link {
       return reply;
     } on LinkError catch (e) {
       if (e is KeyRefused) {
+        _in = false; // what works after this is a new login
         await _note(e).catchError((Object e) => debugPrint('Could not save the refusal: $e'));
       } else if (!e.before && e is! Stopped) {
         await _letIn();
