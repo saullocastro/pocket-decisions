@@ -139,6 +139,8 @@ class SshLink implements Link {
         SSHHandshakeError() || SSHInternalError() => LinkError(
           'What answers at ${machine.title}, port ${machine.port}, does not speak SSH in a way this app knows.',
         ),
+        // So says a server that allows few attempts: the key was one.
+        SSHDisconnectError(:final message) when message.toLowerCase().contains('too many authentication failures') => KeyRefused(machine),
         SSHDisconnectError(:final message) when message.trim().isNotEmpty => LinkError(
           '${machine.title} ended the connection before the login: ${_sentence(message)}',
         ),

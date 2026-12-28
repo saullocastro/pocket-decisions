@@ -10,6 +10,7 @@ the helper's `app`, with HOME_DIR as the home folder, as sshd does for a key
 limited to one command. While HOME_DIR/<name> exists:
 
     nohelper   says that there is no such command
+    strict     allows no second key, and hangs up at the first
     noise      a login script prints something first
     slow       takes 3 seconds more to answer
     drip       says something every second, 4 times, before it does
@@ -42,6 +43,8 @@ class Server(asyncssh.SSHServer):
         return True
 
     def validate_public_key(self, username, key):
+        if there("strict"):
+            raise asyncssh.DisconnectError(asyncssh.DISC_PROTOCOL_ERROR, "Too many authentication failures")
         if not there("keys"):
             return False
         with open(os.path.join(HOME, "keys")) as f:

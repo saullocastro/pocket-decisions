@@ -4,9 +4,10 @@
 
 The helper stays the one of 0.4.1.
 
-- **A refused login is no longer repeated again and again.** When a machine refused this phone's key, the app went on trying: every minute while it was open, and about every 15 minutes in the background. Servers may ban who does that. Now it tries by itself only after an hour, then after six, and then once a day; *Try again* tries at once.
-- **One login while the app is open**, instead of a new one every minute.
+- **A refused login is no longer repeated again and again.** When a machine refused this phone's key, the app went on trying: every minute while it was open, and about every 15 minutes in the background. Servers may ban who does that. Now it tries by itself only after an hour, then after six, and then once a day, and says so. *Try again* tries at once, but another refusal makes the app wait longer.
+- **The regular looks share one login while the app is open**, instead of a new one every minute.
 - A machine that can't be reached is tried less and less often, down to every 15 minutes. Coming back to the app, sending something and *Try again* try at once.
+- Pulling down on a project asks only its own machine.
 
 ## 0.4.3 (2026-12-27)
 

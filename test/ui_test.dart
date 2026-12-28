@@ -409,10 +409,14 @@ void main() {
     await t.pageBack();
     await t.pumpAndSettle();
     expect(find.textContaining('It is sent when the app is open and reaches the machine.'), findsOneWidget);
-    fake.error = KeyRefused(m);
+    fake.error = NoHelper(m);
     await d.syncAll();
     await t.pumpAndSettle();
     expect(find.textContaining('It is sent once what is said above is settled.'), findsOneWidget);
+    fake.error = KeyRefused(m)..before = true;
+    await d.syncAll();
+    await t.pumpAndSettle();
+    expect(find.textContaining('It is sent once the key is let in: then tap "Try again".'), findsOneWidget);
     d.state(m.id).error = null; // under way
     d.notifyListeners();
     await t.pumpAndSettle();
@@ -692,7 +696,7 @@ void main() {
     await t.pump(const Duration(minutes: 1));
     await t.pumpAndSettle();
     expect(tries(), 1);
-    expect(find.textContaining('So as not to be banned for failed logins'), findsOneWidget);
+    expect(find.textContaining('too often, so the app tries by itself again only in about 1 h.'), findsOneWidget);
     // Neither with time, nor coming back, nor with something to send.
     for (var i = 0; i < 30; i++) {
       await t.pump(const Duration(minutes: 1));
@@ -719,6 +723,79 @@ void main() {
     await t.pump(const Duration(minutes: 1));
     expect(tries(), greaterThan(before));
     expect(await Store.refused(), isEmpty);
+    await end(t, d);
+  });
+
+  testWidgets('a refusal counts once, however the app is used meanwhile', (t) async {
+    final d = await start(t, fake);
+    fake
+      ..error = (KeyRefused(d.machines.single)..before = true)
+      ..asked.clear()
+      ..hold = Completer();
+    // Something is written while the login is under way.
+    unawaited(d.look());
+    await t.pump();
+    await d.write(d.projects.single, 'Go on.');
+    fake.hold!.complete();
+    await t.pumpAndSettle();
+    expect((fake.asked.length, (await Store.refused())['m1']!.times), (1, 1));
+    // The app is left and opened again during one that was asked for.
+    fake.hold = Completer();
+    unawaited(d.sync('m1'));
+    await t.pump();
+    for (final s in [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused, AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]) {
+      t.binding.handleAppLifecycleStateChanged(s);
+    }
+    await t.pump();
+    expect((fake.asked.length, fake.hungUp), (2, 0));
+    fake.hold!.complete();
+    await t.pumpAndSettle();
+    expect((fake.asked.length, (await Store.refused())['m1']!.times), (2, 2));
+    expect(find.textContaining('only in about 6 h.'), findsOneWidget);
+    // Asked for during a login, it is made once more.
+    fake.hold = Completer();
+    final both = [d.sync('m1'), d.sync('m1')];
+    fake.hold!.complete();
+    await Future.wait(both);
+    expect(fake.asked, hasLength(4));
+    await t.pumpAndSettle();
+    expect(find.textContaining('only in about 24 h.'), findsOneWidget);
+    // Taking something back is no reason to log in.
+    await d.dontSend(d.outbox.single);
+    await d.write(d.projects.single, 'More.');
+    await d.discard(d.outbox.single);
+    await t.pumpAndSettle();
+    expect(fake.asked, hasLength(4));
+    // Not reached after that: it is still left alone, and says so.
+    await d.write(d.projects.single, 'And more.');
+    fake.error = LinkError('Lab server does not answer.')..before = true;
+    await d.sync('m1');
+    await t.pumpAndSettle();
+    expect(find.textContaining('It refused this phone\'s key before'), findsOneWidget);
+    expect(find.textContaining('only in about 24 h.'), findsOneWidget);
+    expect(find.textContaining('then tap "Try again"'), findsOneWidget);
+    await end(t, d);
+  });
+
+  testWidgets('pulling down on a project asks its own machine only', (t) async {
+    final other = Machine(id: 'm2', label: 'Office', hostname: 'office.example.org', username: 'ada');
+    final d = await start(t, fake, machines: [Machine(id: 'm1', hostname: 'lab', username: 'ada'), other]);
+    await tap(t, find.text('Bridge monitoring').first);
+    fake.asked.clear();
+    await t.fling(find.byType(ListView).last, const Offset(0, 400), 1000);
+    await t.pumpAndSettle();
+    expect(fake.asked, hasLength(1));
+    await end(t, d);
+  });
+
+  testWidgets('pulling down asks over a new connection', (t) async {
+    final d = await start(t, fake);
+    final before = fake.closed;
+    await d.syncAfresh(const Duration(seconds: 5));
+    expect(fake.closed, before + 1);
+    // A glance at the notifications is no reason for one.
+    await d.syncAfresh(const Duration(seconds: 5), false);
+    expect(fake.closed, before + 1);
     await end(t, d);
   });
 
@@ -1941,6 +2018,18 @@ void main() {
       await tap(t, find.text('Renew'));
       expect(find.text('Not renewed. Lab server: there is no curl here to fetch it with.'), findsOneWidget);
       await end(t, last);
+    });
+
+    testWidgets('is one login, when the key is refused', (t) async {
+      final d = await start(t, fake);
+      fake
+        ..error = (KeyRefused(lab)..before = true)
+        ..asked.clear();
+      await expectLater(d.renew(lab), throwsA(isA<KeyRefused>()));
+      await t.pumpAndSettle();
+      expect(fake.asked, hasLength(1));
+      expect((await Store.refused())['m1']!.times, 1);
+      await end(t, d);
     });
 
     testWidgets('does not wait for another machine, which is asked again too', (t) async {

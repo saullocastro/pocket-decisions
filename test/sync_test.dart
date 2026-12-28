@@ -380,6 +380,24 @@ void main() {
     expect(file('logins').readAsLinesSync(), hasLength(before + 1));
   });
 
+  test('so is one refused by hanging up, and it counts whatever it was for', () async {
+    file('strict').writeAsStringSync('');
+    final link = d.open(machine);
+    addTearDown(link.close);
+    await expectLater(link.request({'op': 'browse'}), throwsA(isA<KeyRefused>()));
+    expect((await Store.refused()).values.single.times, 1);
+    await d.look();
+    expect(error(), isA<KeyRefused>());
+    expect((await Store.refused()).values.single.times, 1);
+    // Let in, but without the helper: that is no refusal.
+    file('strict').deleteSync();
+    file('nohelper').writeAsStringSync('');
+    await d.sync(machine.id);
+    expect(error(), isA<NoHelper>());
+    expect(await Store.refused(), isEmpty);
+    expect(d.leftAloneUntil(machine.id), isNull);
+  });
+
   test('browses and chooses folders', () async {
     Directory('${home.path}/second/.git').createSync(recursive: true);
     final link = d.open(machine);
