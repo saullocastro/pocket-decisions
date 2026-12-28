@@ -601,7 +601,10 @@ class Decisions extends ChangeNotifier {
 
   /// Syncs without having been asked to. Servers ban who fails to log in
   /// again and again: after a failure it waits, longer each time.
-  Future<void> look() => Future.wait([for (final m in machines) _look(m.id)]);
+  Future<void> look() {
+    _changed(); // how long ago things were, also where nothing is asked now
+    return Future.wait([for (final m in machines) _look(m.id)]);
+  }
 
   Future<void> _look(String id) => _mayLook(id) ? _run(id) : _running[id] ?? Future.value();
 
@@ -805,24 +808,37 @@ class Decisions extends ChangeNotifier {
   Link open(Machine m) => _Noting(_link(m), (e) async {
         // A page may have the machine as it was read earlier.
         if (_disposed || !machines.any((o) => o.id == m.id && o.address == m.address)) return;
-        state(m.id).error = e;
-        await _failedAt(m.id, clock.now(), e);
-        _changed();
+        if (e != null) {
+          state(m.id).error = e;
+          _kept.remove(m.id)?.close();
+          await _failedAt(m.id, clock.now(), e);
+          _changed();
+        } else if (_refused.containsKey(m.id)) {
+          // It lets the phone in again: what waits can go.
+          await _forgive(m.id);
+          unawaited(_look(m.id));
+        }
       });
 }
 
-/// Has a refused login counted, whatever the connection was for.
+/// Has it noted whether the phone was let in, whatever the connection was for.
 class _Noting implements Link {
-  _Noting(this._link, this._refused);
+  _Noting(this._link, this._note);
   final Link _link;
-  final Future<void> Function(KeyRefused) _refused;
+  final Future<void> Function(KeyRefused?) _note;
 
   @override
   Future<Map<String, dynamic>> request(Map<String, dynamic> request) async {
     try {
-      return await _link.request(request);
-    } on KeyRefused catch (e) {
-      await _refused(e).catchError((Object e) => debugPrint('Could not save the refusal: $e'));
+      final reply = await _link.request(request);
+      await _note(null);
+      return reply;
+    } on LinkError catch (e) {
+      if (e is KeyRefused) {
+        await _note(e).catchError((Object e) => debugPrint('Could not save the refusal: $e'));
+      } else if (!e.before && e is! Stopped) {
+        await _note(null);
+      }
       rethrow;
     }
   }

@@ -123,12 +123,10 @@ class MachineNotice extends StatelessWidget {
         e.message,
         // Both are kept in the home folder, which may be on another machine.
         if (s.at != null && s.from == machine.address && (e is KeyRefused || e is NoHelper))
-          'It worked ${ago(s.at!)}. If nothing was changed since, there or on this phone, its home folder may be away for '
-              'the moment, or the account may be blocked.',
+          'It worked ${ago(s.at!)}: its home folder may be away for the moment, or the account blocked.',
         if (decisions.leftAloneUntil(machine.id) case final at?)
-          '${e is KeyRefused ? 'Servers may ban who tries that too often' : 'It refused this phone\'s key before, and may ban who tries that too often'}, '
-              'so the app tries by itself again only in about ${until(at)}. '
-              '"Try again" tries at once, but each refusal makes the app wait longer.',
+          '${e is KeyRefused ? 'Servers' : 'It refused this phone\'s key before, and servers'} may ban who tries that too often, '
+              'so the app tries again only in about ${until(at)}. "Try again" tries at once, but each failure makes the wait longer.',
         if (s.at != null && old) 'What is shown was fetched ${ago(s.at!)}.',
       ].join(' '),
       icon: Icons.cloud_off_outlined,
