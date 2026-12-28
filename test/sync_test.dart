@@ -353,15 +353,20 @@ void main() {
     }
     expect(logins(), before + 1);
     file('deaf').writeAsStringSync('');
+    await d.look();
+    expect(error(), isNull);
+    expect(logins(), before + 2);
+    // Also with something to send, which then arrives once.
+    file('deaf').writeAsStringSync('');
     await d.answer(entry(), q('Q12'), Reply.agree, '');
     await d.sync(machine.id);
     expect((error(), d.outbox.length), (null, 0));
     expect((await there()).keys, ['Q12']);
-    expect(logins(), before + 2);
+    expect(logins(), before + 3);
     d.keepConnections(false);
     await d.look();
     await d.look();
-    expect(logins(), before + 4);
+    expect(logins(), before + 5);
   });
 
   test('a refused key is not tried again and again', () async {

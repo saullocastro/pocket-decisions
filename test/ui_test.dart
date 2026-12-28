@@ -761,6 +761,10 @@ void main() {
     }
     await t.pumpAndSettle();
     expect(fake.asked, hasLength(n + 1));
+    // And with something to send.
+    await d.write(d.projects.single, 'Go on.');
+    await t.pumpAndSettle();
+    expect(sent('ask'), hasLength(1));
     await end(t, d);
   });
 
